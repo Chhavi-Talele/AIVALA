@@ -1,0 +1,13 @@
+{
+  "base_model": "Qwen/Qwen3-VL-4B-Instruct",
+  "train_examples": 503,
+  "validation_examples": 40,
+  "epochs": 3.0,
+  "max_image_pixels": 102400,
+  "lora_targets": [
+    "k_proj",
+    "o_proj",
+    "q_proj",
+    "v_proj"
+  ]
+}

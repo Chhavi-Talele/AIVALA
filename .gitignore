@@ -1,0 +1,97 @@
+# JavaScript dependencies and generated frontend
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+coverage/
+*.tsbuildinfo
+
+# Python environments and caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Local credentials / environment (keep templates)
+.env
+.env.*
+!.env.example
+!.env.local.example
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.local.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.mobileprovision
+google-services.json
+
+# Local runtime data and private evidence
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.mp4
+*.mov
+*.MOV
+*.avi
+*.webm
+*.mkv
+*.wmv
+*.m4v
+*.log
+logs/
+recordings/
+
+# Model binaries and generated heavyweight assets
+*.safetensors
+*.pt
+*.onnx
+*.h5
+models/**/*.bin
+models/**/tokenizer.json
+training_args.bin
+
+# Android/Gradle outputs and machine-local configuration
+.gradle/
+**/.gradle/
+**/.kotlin/
+build/
+**/build/
+*.apk
+*.aab
+*.aar
+local.properties
+AIVALA_V3/android/app/src/main/assets/public/
+
+# IDE and OS artifacts
+.DS_Store
+__MACOSX/
+._*
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# source-code archives and local scratch
+*.zip
+
+# iOS / Xcode transient artifacts and personal workspace state
+**/DerivedData/
+**/xcuserdata/
+**/*.xcuserstate
+**/*.xcarchive/
+*.ipa
+*.ipa.dSYM.zip
+*.dSYM.zip
+*.mobileprovision
+*.entitlements.local
+**/Pods/
+# Generated Capacitor web assets inside iOS platform (recreated with cap sync)
+AIVALA_V3/ios/App/App/public/
