@@ -47,6 +47,7 @@ google-services.json
 *.log
 logs/
 recordings/
+demo/
 
 # Model binaries and generated heavyweight assets
 *.safetensors
