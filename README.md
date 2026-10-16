@@ -23,6 +23,25 @@ YOLO damage detection (port 8001)  →  Qwen3-VL severity (port 7860)
 Result + cryptographic audit receipt back to the app
 ```
 
+### System components
+
+| Component | Location | What it does | Tech / port |
+|---|---|---|---|
+| Mobile app | `AIVALA_V3/src` | Login, live video recording, incident and vehicle form (including Policyholder Name and Vehicle Registration), claim progress, results, settlement preference | React, TypeScript, Vite, Capacitor |
+| Android project | `AIVALA_V3/android` | Native wrapper that builds the APK | Capacitor 8, Gradle |
+| Authentication | `AIVALA_V3/src/app/utils/firebase.ts`, `backend/backend/auth.py` | Signs users in and verifies their token on the gateway | Firebase Authentication |
+| Offline queue | `AIVALA_V3/src/app/utils` | Saves claims and uploads them when the network returns | localStorage, IndexedDB |
+| Evidence gateway | `backend/backend/main.py` | Receives the video and claim details, runs the forensic layers, calls the AI servers, stores results and receipts | FastAPI, port 8010 |
+| Forensic pipeline | `backend/backend/fraud_pipeline.py` | The five-layer check described below | OpenCV, NumPy, SciPy |
+| Registration data | `backend/backend/data/synthetic_registration_dataset.py` | Plate → registered owner records used by Layer 5 | Python |
+| Claim database | `backend/backend/data` | Video fingerprints for Layer 2, transaction records and audit receipts | SQLite |
+| Damage detection | `Huggingface Space files/ai_inference_server.py` | Finds and annotates damage in the video | YOLO, port 8001 |
+| Severity analysis | `Huggingface Space files/severity_api.py` | Describes severity of the detected damage | Qwen3-VL with LoRA adapter, port 7860 |
+| Cost and fraud scoring | `AIVALA_V3/src/app/utils` | Estimates repair cost and computes the fraud score shown in the app | TypeScript |
+| Local launcher | `setup_local_ai.py`, `start_local_ai.py`, `aivala_preflight.py` | Installs dependencies, checks the setup, starts all servers and an optional tunnel | Python, ngrok |
+| Hosting image | `Huggingface Space files/Dockerfile` | Packages the AI servers for Hugging Face Spaces | Docker |
+| Insurer dashboard | `AIVALA_V3/src/app/pages/web` | Demo screens for claims, analytics and settings | React |
+
 ### The five layers
 
 | Layer | Checks | Rejects when |
