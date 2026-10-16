@@ -98,6 +98,8 @@ def validate_registration(plate: str, submitted_name: str) -> dict:
             "passed": False,
             "error_code": "REGISTRATION_NOT_FOUND",
             "message": f"Plate {norm!r} not found in the policy database.",
+            "plate_normalised": norm,
+            "registered_owner": None,
         }
 
     if owner.strip().lower() != submitted_name.strip().lower():
@@ -105,12 +107,16 @@ def validate_registration(plate: str, submitted_name: str) -> dict:
             "passed": False,
             "error_code": "REGISTRATION_NAME_MISMATCH",
             "message": f"Name mismatch for plate {norm!r}: submitted '{submitted_name}', registered to '{owner}'.",
+            "plate_normalised": norm,
+            "registered_owner": owner,
         }
 
     return {
         "passed": True,
         "error_code": None,
         "message": f"Plate {norm!r} confirmed for '{owner}'.",
+        "plate_normalised": norm,
+        "registered_owner": owner,
     }
 
 
@@ -136,7 +142,7 @@ if __name__ == "__main__":
         result = validate_registration(plate, name)
         ok = result["passed"] == expect_pass
         all_ok = all_ok and ok
-        symbol = "✓" if ok else "✗"
-        print(f"[{symbol}] {plate:<13} {name:<30} {'PASS' if expect_pass else 'FAIL':<10} {result['error_code'] or 'OK'}")
+        symbol = "PASS" if ok else "FAIL"
+        print(f"[{symbol:^4}] {plate:<13} {name:<30} {'PASS' if expect_pass else 'FAIL':<10} {result['error_code'] or 'OK'}")
 
     print(f"\n{'All tests passed.' if all_ok else 'Some tests FAILED.'}")

@@ -439,10 +439,10 @@ export async function analyzeClaimVideo(
       },
       stage5_reverse_search: {
         stage: 5,
-        name: "Layer 5: Public-web Reverse Search",
-        shortName: "Web Reverse Search",
+        name: "Layer 5: Vehicle Registration & Policyholder Validation",
+        shortName: "Registration Validation",
         status: "SKIPPED",
-        details: "Direct inference never substitutes for the gateway reverse-search audit.",
+        details: "Direct inference bypassed gateway registration cross-validation audit.",
       },
     },
   };

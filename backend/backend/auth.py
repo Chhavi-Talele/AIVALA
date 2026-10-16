@@ -77,7 +77,8 @@ def _required() -> bool:
 
 def verify_bearer(authorization: str | None) -> dict[str, Any]:
     if not _required():
-        return {"uid": "local-development", "operator": True}
+        dev_name = os.getenv("AIVALA_DEV_POLICYHOLDER", "")
+        return {"uid": "local-development", "name": dev_name, "operator": True}
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Authentication is required.")
     token = authorization.removeprefix("Bearer ").strip()

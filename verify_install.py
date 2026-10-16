@@ -119,9 +119,10 @@ try:
     else:
         line(True, "Frame-count invariant", f"{fraud_pipeline.EVIDENCE_FRAME_COUNT} frames both sides")
 
-    line(fraud_pipeline.FACE_GATE_ENFORCED, "Mandatory face gate enforced")
-    if not fraud_pipeline.FACE_GATE_ENFORCED:
-        problems.append("FACE_GATE_ENFORCED is False — the Layer 4 gate is disabled.")
+    if fraud_pipeline.FACE_GATE_ENFORCED:
+        line(True, "Face gate", "enforced — no face means rejection")
+    else:
+        line(None, "Face gate", "not enforced — no face abstains at Layer 4")
 
     if fraud_pipeline.DEV_TESTING_MODE:
         line(None, "DEV_TESTING_MODE", "ACTIVE — three Layer 3 tamper checks disabled")

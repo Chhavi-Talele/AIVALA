@@ -12,7 +12,7 @@ import {
 } from "./huggingFaceService";
 import { estimateRepairCost, type DamageContext } from "./repairCostEstimator";
 import { computeFraudScore } from "./fraudScoreEngine";
-import { getFirebaseIdToken } from "./firebase";
+import { auth, getFirebaseIdToken } from "./firebase";
 import { accountStorageKey, readAccountJson, writeAccountJson } from "./accountStorage";
 
 export class SecurityGatewayError extends Error {
@@ -115,7 +115,7 @@ export function normalizePipeline(raw: any): FiveStageSecurityDetails {
     stage2_phash: stage(2, "Duplicate and motion fingerprint", raw?.stage2_phash),
     stage3_ela: stage(3, "Visual tampering", raw?.stage3_ela),
     stage4_deepfake: stage(4, "Face and liveness", raw?.stage4_deepfake),
-    stage5_reverse_search: stage(5, "Public-web reverse search", raw?.stage5_reverse_search),
+    stage5_reverse_search: stage(5, "Vehicle registration & policyholder validation", raw?.stage5_reverse_search),
   };
 }
 
@@ -143,17 +143,17 @@ function persistResult(claimId: string, result: HFAnalysisResult, flagged = fals
   writeAccountJson(
     "claims",
     claims.map((claim: any) =>
-        claim.id === claimId
-          ? {
-              ...claim,
-              status: result.isRejected ? "rejected" : result.isNoDamage ? "no_damage" : flagged ? "review_required" : "approved",
-              estimatedCost: result.estimatedCost,
-              fraudScore: result.fraudScore,
-              summary: result.summary,
-              image: result.annotated_image || claim.image,
-            }
-          : claim,
-      ),
+      claim.id === claimId
+        ? {
+          ...claim,
+          status: result.isRejected ? "rejected" : result.isNoDamage ? "no_damage" : flagged ? "review_required" : "approved",
+          estimatedCost: result.estimatedCost,
+          fraudScore: result.fraudScore,
+          summary: result.summary,
+          image: result.annotated_image || claim.image,
+        }
+        : claim,
+    ),
   );
 }
 
@@ -192,6 +192,35 @@ export async function verifyClaimWithSecurityBackend(
   formData.append("damage_extent", damageContext.extent);
   formData.append("reported_damage_type", reportedDamageType);
   formData.append("incident_description", claimMeta.description || "");
+
+  const userRaw = localStorage.getItem("user");
+  let storedUserName = "";
+  try {
+    storedUserName = userRaw ? JSON.parse(userRaw)?.name || "" : "";
+  } catch {
+    // Ignore JSON parse errors
+  }
+
+  const vehicleNumber =
+    claimMeta.vehicle ||
+    claimMeta.vehicleNumber ||
+    claimMeta.claimData?.vehicleInfo ||
+    claimMeta.claimData?.vehicleNumber ||
+    "";
+
+  // The backend accepts the claim if EITHER name matches the plate's owner.
+  const policyholderName = claimMeta.policyholderName || claimMeta.claimantName || "";
+  const accountName = auth.currentUser?.displayName || storedUserName || "";
+
+  if (vehicleNumber) {
+    formData.append("vehicle_number", vehicleNumber);
+  }
+  if (policyholderName) {
+    formData.append("policyholder_name", policyholderName);
+  }
+  if (accountName) {
+    formData.append("account_name", accountName);
+  }
 
   onStatus?.("Running local evidence checks and YOLO/Qwen analysis…");
   const controller = new AbortController();
@@ -255,7 +284,16 @@ export async function verifyClaimWithSecurityBackend(
 
   const pipeline = normalizePipeline(data.security_pipeline);
   if (data.status === "REJECTED_FRAUD" || data.status === "FRAUD_DETECTED" || data.legacy_status === "FRAUD_DETECTED") {
-    const rejectionReason = "Verification Failed: Evidence video did not pass security verification guidelines. Please record a new video.";
+    const isPolicyFailed = data.failed_layer === 5;
+    const rejectionReason = isPolicyFailed
+      ? "Policy failed"
+      : (data.reason || data.message || "Verification Failed: Evidence video did not pass security verification guidelines. Please record a new video.");
+
+    if (isPolicyFailed && pipeline.stage5_reverse_search) {
+      pipeline.stage5_reverse_search.status = "FAILED";
+      pipeline.stage5_reverse_search.details = "Policy failed";
+    }
+
     const fraudAnalysis = computeFraudScore([]);
     const result: HFAnalysisResult = {
       annotated_image: "",
@@ -280,7 +318,7 @@ export async function verifyClaimWithSecurityBackend(
     };
     persistResult(claimId, result);
     await offlineStorage.completeUpload(claimId);
-    toast.error("Evidence verification failed");
+    toast.error(isPolicyFailed ? "Policy failed" : "Evidence verification failed");
     return result;
   }
 

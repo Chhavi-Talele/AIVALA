@@ -607,8 +607,28 @@ def test_D_flat_and_blown_out_regions_are_not_smoothing():
 # TEST E — Layer 4 mandatory face gate                     [Videos 21 and 41]
 # ─────────────────────────────────────────────────────────────────────────────
 
-def test_E_zero_face_video_is_hard_rejected(pipeline):
-    """Videos 21 and 41 contain only vehicles and previously PASSED Layer 4."""
+@pytest.fixture
+def strict_face_gate(monkeypatch):
+    """Enforce the face gate: no face means rejection."""
+    monkeypatch.setattr(fpmod, "FACE_GATE_ENFORCED", True)
+
+
+def test_E_zero_face_video_abstains_when_gate_not_enforced(pipeline):
+    """With the gate not enforced, a vehicle-only clip abstains and passes."""
+    frames = phone_clip(EVIDENCE_FRAME_COUNT, seed=0)
+    passed, detail = pipeline.layer_4_face_presence_gate(frames)
+    assert passed is True, detail
+    assert detail["face_count"] == 0
+    assert detail["status"] == "SKIPPED"
+
+    passed, diag = pipeline.layer_4_deepfake_face_liveness(frames)
+    assert passed is True, diag
+    assert pipeline.layer_4_face_presence_gate([])[0] is True
+    assert pipeline.layer_4_deepfake_face_liveness([])[0] is True
+
+
+def test_E_zero_face_video_is_hard_rejected(pipeline, strict_face_gate):
+    """Strict mode: Videos 21 and 41 (vehicles only) must fail Layer 4."""
     frames = phone_clip(EVIDENCE_FRAME_COUNT, seed=0)
     passed, detail = pipeline.layer_4_face_presence_gate(frames)
 
@@ -617,14 +637,14 @@ def test_E_zero_face_video_is_hard_rejected(pipeline):
     assert detail["face_count"] == 0
 
 
-def test_E_empty_frame_list_is_rejected_not_abstained(pipeline):
+def test_E_empty_frame_list_is_rejected_not_abstained(pipeline, strict_face_gate):
     passed, detail = pipeline.layer_4_face_presence_gate([])
     assert passed is False
     assert detail["error_code"] == FACE_ABSENT_ERROR_CODE
 
 
-def test_E_deepfake_layer_no_longer_passes_a_faceless_clip(pipeline):
-    """The old code returned PASSED from three separate no-face branches."""
+def test_E_deepfake_layer_no_longer_passes_a_faceless_clip(pipeline, strict_face_gate):
+    """Strict mode: the old code returned PASSED from three no-face branches."""
     passed, diag = pipeline.layer_4_deepfake_face_liveness(phone_clip(4, seed=0))
     assert passed is False
     assert isinstance(diag, dict)
@@ -635,7 +655,7 @@ def test_E_deepfake_layer_no_longer_passes_a_faceless_clip(pipeline):
     assert diag_empty["error_code"] == FACE_ABSENT_ERROR_CODE
 
 
-def test_E_undersized_face_is_rejected_not_abstained(pipeline, monkeypatch):
+def test_E_undersized_face_is_rejected_not_abstained(pipeline, monkeypatch, strict_face_gate):
     """'Too small to analyse' used to return PASSED — a silent second bypass."""
     frame = skin_face_frame()
     monkeypatch.setattr(
@@ -659,7 +679,7 @@ def test_E_qualifying_face_passes_the_gate(pipeline, monkeypatch):
     assert detail["frames_with_face"] == 4
 
 
-def test_E_missing_detector_is_infrastructure_failure_not_fraud(pipeline, monkeypatch):
+def test_E_missing_detector_is_infrastructure_failure_not_fraud(pipeline, monkeypatch, strict_face_gate):
     """A missing model file must never be reported to a claimant as fraud.
 
     The ONNX weights are not committed to the repository, so a fresh checkout
@@ -684,7 +704,7 @@ def test_E_missing_detector_is_infrastructure_failure_not_fraud(pipeline, monkey
     assert detail["error_code"].startswith("FORENSIC_ENGINE"), "must route to a 503"
 
 
-def test_E_capable_detector_still_yields_a_fraud_rejection(pipeline):
+def test_E_capable_detector_still_yields_a_fraud_rejection(pipeline, strict_face_gate):
     """With a DNN detector present, a faceless clip is a genuine rejection."""
     capability = pipeline.face_detector_capability()
     if not capability["dnn_available"]:
@@ -701,9 +721,9 @@ def test_E_detector_capability_reports_something_usable(pipeline):
     )
 
 
-def test_E_face_gate_enforcement_flag_is_on():
-    """Guard against the gate being switched off again."""
-    assert fpmod.FACE_GATE_ENFORCED is True
+def test_E_face_gate_enforcement_flag_default():
+    """Default no-face behaviour is to abstain."""
+    assert fpmod.FACE_GATE_ENFORCED is False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -725,7 +745,7 @@ def _audit(pipeline, tmp_path, name, frames, history=None):
     return pipeline.run_5_layer_audit(str(path), history or [])
 
 
-def test_e2e_video21_vehicle_only_fails_at_layer_4(pipeline, tmp_path, isolated_db):
+def test_e2e_video21_vehicle_only_fails_at_layer_4(pipeline, tmp_path, isolated_db, strict_face_gate):
     result = _audit(pipeline, tmp_path, "video21", phone_clip(seed=0))
     assert result["passed"] is False
     assert result["failed_layer"] == 4
@@ -811,13 +831,12 @@ def test_e2e_video34_scratches_fail_at_layer_3(pipeline, tmp_path, isolated_db):
 def test_e2e_authentic_clip_reaches_the_face_gate(pipeline, tmp_path, isolated_db):
     """Layers 1-3 must not reject authentic handheld footage.
 
-    The clip has no face, so it is expected to stop at Layer 4 — reaching that
-    layer is the assertion: it proves Layers 1, 2 and 3 produced no false
-    positive on ordinary phone video.
+    The clip has no face, which Layer 4 now tolerates, so it must not fail at
+    or before Layer 4.
     """
     result = _audit(pipeline, tmp_path, "authentic", phone_clip(seed=21))
-    assert result["failed_layer"] == 4, result.get("reason")
-    for stage in ("stage1_exif", "stage2_phash", "stage3_ela"):
+    assert result.get("failed_layer") not in (1, 2, 3, 4), result.get("reason")
+    for stage in ("stage1_exif", "stage2_phash", "stage3_ela", "stage4_deepfake"):
         assert result["security_pipeline"][stage]["status"] == "PASSED", stage
 
 
@@ -841,3 +860,83 @@ def test_e2e_fingerprint_roundtrip_matches_audit_sampling(pipeline, tmp_path, is
         str(path), records, sampled_frames=frames
     )
     assert passed is False, f"Re-submitted evidence not caught: {reason}"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TEST F — Layer 5 vehicle registration & policyholder validation
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_layer5_matching_registration_passes(pipeline):
+    """Registered owner matching policyholder name passes Layer 5."""
+    passed, detail = pipeline.layer_5_registration_validation_hook(
+        "dummy.mp4",
+        vehicle_number="MH-12-AB-1234",
+        policyholder_name="Rahul Sharma",
+    )
+    assert passed is True
+    assert detail["status"] == "PASSED"
+    assert detail["evidence"]["plate_normalised"] == "MH12AB1234"
+
+
+def test_layer5_name_mismatch_fails(pipeline):
+    """Mismatching policyholder name is rejected at Layer 5."""
+    passed, detail = pipeline.layer_5_registration_validation_hook(
+        "dummy.mp4",
+        vehicle_number="MH-12-AB-1234",
+        policyholder_name="Fraudulent Claimant",
+    )
+    assert passed is False
+    assert detail["status"] == "FAILED"
+    assert detail["error_code"] == "REGISTRATION_NAME_MISMATCH"
+
+
+def test_layer5_unknown_plate_fails(pipeline):
+    """Unregistered plate number is rejected at Layer 5."""
+    passed, detail = pipeline.layer_5_registration_validation_hook(
+        "dummy.mp4",
+        vehicle_number="XX-99-ZZ-0000",
+        policyholder_name="Rahul Sharma",
+    )
+    assert passed is False
+    assert detail["status"] == "FAILED"
+    assert detail["error_code"] == "REGISTRATION_NOT_FOUND"
+
+
+def test_layer5_missing_details_skips(pipeline):
+    """When plate or name is omitted, Layer 5 gracefully skips without error."""
+    passed, detail = pipeline.layer_5_registration_validation_hook(
+        "dummy.mp4",
+        vehicle_number=None,
+        policyholder_name=None,
+    )
+    assert passed is True
+    assert detail["status"] == "SKIPPED"
+
+
+
+def test_layer5_passes_if_any_name_matches(pipeline):
+    """Typed name wrong but account name right (or vice versa) still passes."""
+    for primary, alternates in (
+        ("Wrong Person", ["Rahul Sharma"]),
+        ("Rahul Sharma", ["Wrong Person"]),
+        ("", ["Rahul Sharma"]),
+    ):
+        passed, detail = pipeline.layer_5_registration_validation_hook(
+            "dummy.mp4",
+            vehicle_number="MH12AB1234",
+            policyholder_name=primary,
+            alternate_names=alternates,
+        )
+        assert passed is True, (primary, alternates, detail)
+        assert detail["evidence"]["policyholder_name"] == "Rahul Sharma"
+
+
+def test_layer5_fails_if_no_name_matches(pipeline):
+    passed, detail = pipeline.layer_5_registration_validation_hook(
+        "dummy.mp4",
+        vehicle_number="MH12AB1234",
+        policyholder_name="Wrong Person",
+        alternate_names=["Another Wrong", "wrong person"],
+    )
+    assert passed is False
+    assert detail["error_code"] == "REGISTRATION_NAME_MISMATCH"

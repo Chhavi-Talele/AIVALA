@@ -2,7 +2,7 @@
 
 This repository is mirrored to the private GitHub repository:
 
-https://github.com/Aranya-Sinha-Git/automobile-insurance-verification-with-artificial-intelligence-aivala-tih-project
+https://github.com/Chhavi-Talele/AIVALA
 
 After every completed change:
 

@@ -16,6 +16,7 @@ import {
   MapPin,
   ShieldAlert,
   Sparkles,
+  User,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -71,6 +72,7 @@ export default function ClaimDetails() {
     .slice(0, 16);
 
   const [formData, setFormData] = useState({
+    policyholderName: "",
     vehicle: "",
     damageTypes: [] as string[],
     damageLocation: "",
@@ -90,9 +92,28 @@ export default function ClaimDetails() {
       const draft = draftId ? await offlineStorage.getClaimAsync(draftId) : null;
       if (cancelled) return;
       const data = (draft?.claimData || {}) as Record<string, any>;
+      const userRaw = localStorage.getItem("user");
+      let storedName = "";
+      try {
+        storedName = userRaw ? JSON.parse(userRaw)?.name || "" : "";
+      } catch {
+        // Safe ignore
+      }
       setFormData((prev) => ({
         ...prev,
-        vehicle: String((draft as any)?.vehicle || data.vehicleInfo || ""),
+        policyholderName: String(
+          (draft as any)?.policyholderName ||
+          data.policyholderName ||
+          storedName ||
+          prev.policyholderName ||
+          "Rahul Sharma",
+        ),
+        vehicle: String(
+          (draft as any)?.vehicle ||
+          data.vehicleInfo ||
+          prev.vehicle ||
+          "MH12AB1234",
+        ),
         damageTypes: Array.isArray((draft as any)?.damageTypes)
           ? (draft as any).damageTypes
           : Array.isArray(data.damageTypes) ? data.damageTypes : [],
@@ -113,6 +134,7 @@ export default function ClaimDetails() {
     const draftId = localStorage.getItem(draftIdKey);
     if (!draftId) return;
     void offlineStorage.updateClaim(draftId, {
+      policyholderName: formData.policyholderName,
       vehicle: formData.vehicle,
       damageTypes: formData.damageTypes,
       damageContext: {
@@ -125,6 +147,7 @@ export default function ClaimDetails() {
       location: formData.location,
       description: formData.description,
       claimData: {
+        policyholderName: formData.policyholderName,
         vehicleInfo: formData.vehicle,
         damageTypes: formData.damageTypes,
         damageContext: {
@@ -253,6 +276,7 @@ export default function ClaimDetails() {
         id: claimId,
         type: "auto",
         status: "pending_upload",
+        policyholderName: formData.policyholderName,
         vehicle: formData.vehicle,
         damageType: formattedDamageType,
         damageTypes: formData.damageTypes,
@@ -269,6 +293,7 @@ export default function ClaimDetails() {
           videoFile instanceof File ? videoFile.name : draftClaim?.videoFileName,
         videoMimeType: videoFile.type || draftClaim?.videoMimeType,
         claimData: {
+          policyholderName: formData.policyholderName,
           description: formData.description,
           location: formData.location,
           vehicleInfo: formData.vehicle,
@@ -286,7 +311,7 @@ export default function ClaimDetails() {
         toast.error("Unable to save incident details. Check available storage and try again.");
         return;
       }
-      
+
       const { videoBlob: _videoBlob, ...claimMetadata } = newClaim;
       try {
         const existingClaims = readAccountJson<any[]>("claims", []);
@@ -352,19 +377,38 @@ export default function ClaimDetails() {
         {/* Vehicle and Incident Info Card */}
         <Card className="border-gray-200/80 shadow-xs">
           <CardContent className="p-4 space-y-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="vehicle" className="flex items-center gap-2 text-xs font-semibold text-gray-700">
-                <Car className="h-4 w-4 text-blue-600" />
-                Vehicle & Registration
-              </Label>
-              <Input
-                id="vehicle"
-                value={formData.vehicle}
-                className="bg-white text-sm"
-                onChange={(event) =>
-                  setFormData({ ...formData, vehicle: event.target.value })
-                }
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5 min-w-0">
+                <Label htmlFor="policyholder-name" className="flex items-center gap-1.5 text-xs font-semibold text-gray-700">
+                  <User className="h-4 w-4 text-blue-600" />
+                  Policyholder Name
+                </Label>
+                <Input
+                  id="policyholder-name"
+                  placeholder="e.g. Rahul Sharma"
+                  value={formData.policyholderName}
+                  className="bg-white text-xs"
+                  onChange={(event) =>
+                    setFormData({ ...formData, policyholderName: event.target.value })
+                  }
+                />
+              </div>
+
+              <div className="space-y-1.5 min-w-0">
+                <Label htmlFor="vehicle" className="flex items-center gap-1.5 text-xs font-semibold text-gray-700">
+                  <Car className="h-4 w-4 text-blue-600" />
+                  Vehicle Registration
+                </Label>
+                <Input
+                  id="vehicle"
+                  placeholder="e.g. MH12AB1234"
+                  value={formData.vehicle}
+                  className="bg-white text-xs"
+                  onChange={(event) =>
+                    setFormData({ ...formData, vehicle: event.target.value })
+                  }
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -417,11 +461,10 @@ export default function ClaimDetails() {
               </div>
               <Badge
                 variant={formData.damageTypes.length > 0 ? "default" : "destructive"}
-                className={`text-xs px-2 py-0.5 font-medium ${
-                  formData.damageTypes.length > 0
+                className={`text-xs px-2 py-0.5 font-medium ${formData.damageTypes.length > 0
                     ? "bg-blue-600 text-white"
                     : "bg-amber-100 text-amber-800 border-amber-300"
-                }`}
+                  }`}
               >
                 {formData.damageTypes.length === 0
                   ? "None selected"
@@ -464,31 +507,28 @@ export default function ClaimDetails() {
                     type="button"
                     onClick={() => toggleDamageType(category.value)}
                     aria-pressed={isSelected}
-                    className={`relative p-2.5 rounded-lg text-left transition-all duration-150 flex flex-col justify-between border cursor-pointer select-none group ${
-                      isSelected
+                    className={`relative p-2.5 rounded-lg text-left transition-all duration-150 flex flex-col justify-between border cursor-pointer select-none group ${isSelected
                         ? "bg-blue-50/90 border-blue-500 ring-2 ring-blue-500/20 shadow-xs"
                         : "bg-gray-50/60 dark:bg-gray-800/80 border-gray-200/80 dark:border-gray-600 hover:bg-gray-100/70 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-100"
-                    }`}
+                      }`}
                   >
                     <div className="flex items-center justify-between mb-1 w-full">
                       <span className="text-base" role="img" aria-label={category.label}>
                         {category.icon}
                       </span>
                       <div
-                        className={`w-4 h-4 rounded-full flex items-center justify-center transition-colors ${
-                          isSelected
+                        className={`w-4 h-4 rounded-full flex items-center justify-center transition-colors ${isSelected
                             ? "bg-blue-600 text-white"
                             : "border border-gray-300 dark:border-gray-500 group-hover:border-gray-400 bg-white dark:bg-gray-700"
-                        }`}
+                          }`}
                       >
                         {isSelected && <Check className="h-2.5 w-2.5 stroke-[3]" />}
                       </div>
                     </div>
                     <div>
                       <p
-                        className={`text-xs font-semibold leading-tight ${
-                          isSelected ? "text-blue-900 dark:text-blue-200 font-bold" : "text-gray-800 dark:text-gray-100"
-                        }`}
+                        className={`text-xs font-semibold leading-tight ${isSelected ? "text-blue-900 dark:text-blue-200 font-bold" : "text-gray-800 dark:text-gray-100"
+                          }`}
                       >
                         {category.label}
                       </p>

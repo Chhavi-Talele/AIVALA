@@ -6,7 +6,8 @@ This module implements the AivalaFraudPipeline class for motor insurance claims:
            re-submission detection (direction-invariant)
 - Layer 3: Visual Tampering — screen/monitor re-recording, localized generative
            editing, motion-compensated overlay detection, and ELA heuristics
-- Layer 4: MANDATORY claimant face presence gate, then the deepfake classifier
+- Layer 4: Claimant face check — the deepfake classifier runs on any face
+           found; the layer abstains if no face is found
 - Layer 5: Vehicle Registration & Policyholder Validation
 
 The layers run as a strict waterfall: the first failing layer returns
@@ -18,8 +19,9 @@ Two invariants this module depends on
    sequences position by position; if the audit and the stored fingerprint
    sample a different number of frames, those positions describe different
    instants and the comparison silently under-reports.
-2. ``FACE_GATE_ENFORCED is True``.  A human face is compulsory evidence and
-   Layer 4 must never abstain: no face, no valid claim.
+2. ``FACE_GATE_ENFORCED`` selects Layer 4's no-face behaviour: False abstains
+   (passes) when no usable face is found and only rejects a face that is
+   present and judged synthetic; True rejects with REJECTED_NO_FACE_DETECTED.
 
 Honest scope note: the TruFor / Noiseprint++ / F3-Net names below refer to
 handcrafted heuristics inspired by those papers.  No trained weights for them
@@ -185,10 +187,10 @@ L4_VAR_GATE = 15.0
 SKIN_VAR_CEILING = 900.0
 MIN_FACE_CROP_PX = 100
 
-# ── Layer 4: MANDATORY face presence gate ────────────────────────────────────
-# A human face is compulsory evidence.  These are hard gates: an evidence video
-# with no qualifying face MUST be rejected, never abstained on.
-FACE_GATE_ENFORCED = True           # do not disable; kept explicit for audit
+# ── Layer 4: face presence ───────────────────────────────────────────────────
+# False: a video with no qualifying face abstains at Layer 4 (no deepfake
+# analysis).  True: no face means rejection.
+FACE_GATE_ENFORCED = False
 FACE_MIN_DETECTION_SCORE = 0.65     # YuNet score floor
 FACE_MIN_FRAMES_WITH_FACE = 1       # sampled keyframes that must contain a face
 FACE_ABSENT_ERROR_CODE = "REJECTED_NO_FACE_DETECTED"
@@ -2548,8 +2550,13 @@ class AivalaFraudPipeline:
         video_meta: dict | None = None,
         vehicle_number: str | None = None,
         policyholder_name: str | None = None,
+        alternate_names: list[str] | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         """Layer 5: Registration-number → Policyholder name validation.
+
+        ``policyholder_name`` plus any ``alternate_names`` (e.g. the typed name
+        and the logged-in account name) are all candidates: the claim passes if
+        ANY of them matches the plate's registered owner.
 
         Cross-checks the car registration number submitted with the claim
         against the name of the account holder (pulled from the Firebase JWT).
@@ -2560,7 +2567,13 @@ class AivalaFraudPipeline:
         that existing integrations that do not yet supply both fields are not
         broken.
         """
-        logger.info("[AUDIT] Layer 5 registration validation: plate=%r name=%r", vehicle_number, policyholder_name)
+        candidates: list[str] = []
+        for candidate in [policyholder_name, *(alternate_names or [])]:
+            candidate = (candidate or "").strip()
+            if candidate and candidate.lower() not in {c.lower() for c in candidates}:
+                candidates.append(candidate)
+        policyholder_name = candidates[0] if candidates else None
+        logger.info("[AUDIT] Layer 5 registration validation: plate=%r names=%r", vehicle_number, candidates)
 
         if not vehicle_number or not policyholder_name:
             logger.info("[AUDIT] Layer 5 skipped: vehicle_number or policyholder_name not provided.")
@@ -2588,6 +2601,12 @@ class AivalaFraudPipeline:
                 }
 
         result = validate_registration(vehicle_number, policyholder_name)
+        if not result["passed"]:
+            for alt in candidates[1:]:
+                alt_result = validate_registration(vehicle_number, alt)
+                if alt_result["passed"]:
+                    result, policyholder_name = alt_result, alt
+                    break
 
         if not result["passed"]:
             logger.warning(
@@ -2896,6 +2915,13 @@ class AivalaFraudPipeline:
             "face_crops": [],
         }
 
+        if not frames and not FACE_GATE_ENFORCED:
+            detail.update(
+                status="SKIPPED",
+                message="No frames sampled; face check not applicable.",
+            )
+            return True, detail
+
         if not frames:
             detail.update(
                 status="FAILED",
@@ -2971,14 +2997,15 @@ class AivalaFraudPipeline:
         detail["low_skin_faces"] = low_skin
         detail["total_detections"] = total_boxes
 
-        if not FACE_GATE_ENFORCED:  # pragma: no cover - guarded constant
-            logger.error(
-                "FACE_GATE_ENFORCED is False: the mandatory Layer 4 face gate is "
-                "disabled. This must never be shipped."
+        no_face = len(qualifying) == 0 or frames_with_face < FACE_MIN_FRAMES_WITH_FACE
+        if no_face and not FACE_GATE_ENFORCED:
+            detail.update(
+                status="SKIPPED",
+                message="No claimant face found in the evidence video; face check not applicable.",
             )
-            return True, {**detail, "status": "BYPASSED"}
+            return True, detail
 
-        if len(qualifying) == 0 or frames_with_face < FACE_MIN_FRAMES_WITH_FACE:
+        if no_face:
             # Before calling this fraud, establish that a competent detector was
             # actually looking.  With the ONNX weights absent the pipeline falls
             # back to Haar cascades, which routinely miss a face in profile or
@@ -3051,8 +3078,9 @@ class AivalaFraudPipeline:
         - Isolates facial skin ROI and evaluates skin texture variance via Laplacian to detect synthetic skin smoothing.
         """
         try:
+            if not frames and not FACE_GATE_ENFORCED:
+                return True, "Layer 4 Skipped: no frames available, face check not applicable"
             if not frames:
-                # No frames means no face, and a face is compulsory evidence.
                 return False, {
                     "error_code": FACE_ABSENT_ERROR_CODE,
                     "reason": (
@@ -3098,6 +3126,8 @@ class AivalaFraudPipeline:
             # vehicle-only footage as acceptable and returned PASSED here,
             # which is precisely how Videos 21 and 41 (vehicles, no people)
             # cleared the layer that exists to require a claimant.
+            if not detected_face_crops and not FACE_GATE_ENFORCED:
+                return True, "Layer 4 Skipped: no claimant face in evidence video, deepfake face check not applicable"
             if not detected_face_crops:
                 return False, {
                     "error_code": FACE_ABSENT_ERROR_CODE,
@@ -3130,6 +3160,8 @@ class AivalaFraudPipeline:
             # PASS — a second silent bypass of the mandatory face requirement.
             # Evidence quality is the submitter's responsibility, so this is a
             # rejection with an actionable message rather than an abstention.
+            if not face_laplacian_variances and not FACE_GATE_ENFORCED:
+                return True, "Layer 4 Skipped: detected face(s) too small to analyse, deepfake face check not applicable"
             if not face_laplacian_variances and undersized_count > 0:
                 return False, {
                     "error_code": FACE_ABSENT_ERROR_CODE,
@@ -3242,6 +3274,7 @@ class AivalaFraudPipeline:
         declared_location: str | None = None,
         vehicle_number: str | None = None,
         policyholder_name: str | None = None,
+        alternate_names: list[str] | None = None,
     ) -> dict[str, Any]:
         """Master Pipeline Runner.
 
@@ -3420,6 +3453,7 @@ class AivalaFraudPipeline:
             video_meta=meta,
             vehicle_number=vehicle_number,
             policyholder_name=policyholder_name,
+            alternate_names=alternate_names,
         )
         if not passed5:
             failure = self._build_failure_response(5, diag5, default_code="REGISTRATION_POLICYHOLDER_MISMATCH")

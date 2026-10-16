@@ -300,6 +300,8 @@ async def verify_claim(
     latitude: str = Form(None),
     longitude: str = Form(None),
     vehicle_number: str = Form(None),
+    policyholder_name: str = Form(None),
+    account_name: str = Form(None),
     authorization: str | None = Header(None),
 ):
     """5-Layer Digital Forensics Fraud Detection & Verification Endpoint."""
@@ -310,7 +312,15 @@ async def verify_claim(
     request_id = str(uuid.uuid4())
     identity = verify_bearer(authorization)
     owner_id = identity["uid"]
-    policyholder_name = identity.get("name", "") or ""
+    # Layer 5 passes if ANY of these names matches the plate's registered owner.
+    name_candidates = [
+        (policyholder_name or "").strip(),
+        (account_name or "").strip(),
+        (identity.get("name", "") or "").strip(),
+    ]
+    name_candidates = [name for name in name_candidates if name]
+    policyholder_name = name_candidates[0] if name_candidates else ""
+    alternate_names = name_candidates[1:]
 
     try:
         if not upload_file or (file is not None and video is not None):
@@ -382,6 +392,7 @@ async def verify_claim(
                 damage_location or None,
                 vehicle_number or None,
                 policyholder_name or None,
+                alternate_names,
             )
         except Exception:
             logger.exception("Forensic engine raised for claim=%s", current_claim_id)
@@ -418,8 +429,11 @@ async def verify_claim(
                     },
                 )
 
-            # User-facing security generic reason (hides internal layer specifics)
+            # User-facing security reason
             generic_user_reason = "Verification Failed: Evidence video did not pass security verification guidelines. Please record a new video."
+            rejection_reason = "Policy failed" if failed_layer == 5 else generic_user_reason
+            if failed_layer == 5 and "security_pipeline" in audit_result and "stage5_reverse_search" in audit_result["security_pipeline"]:
+                audit_result["security_pipeline"]["stage5_reverse_search"]["details"] = "Policy failed"
             _track(request_id, current_claim_id, owner_id, "REJECTED_FORENSICS")
             
             return JSONResponse(
@@ -429,7 +443,7 @@ async def verify_claim(
                     "request_id": request_id,
                     "failed_layer": failed_layer,
                     "error_code": audit_result.get("error_code", "FORENSIC_REJECTED"),
-                    "reason": generic_user_reason,
+                    "reason": rejection_reason,
                     "security_pipeline": audit_result.get("security_pipeline", {}),
                 },
             )

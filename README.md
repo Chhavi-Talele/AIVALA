@@ -1,171 +1,151 @@
-# AIVALA
+# AIVALA — Automobile Insurance Verification with AI
 
-**AIVALA Mobile — React + Capacitor source for Android (APK) and iOS (IPA)**
+AIVALA verifies motor-insurance damage claims. A claimant records a short live
+video of the vehicle in the mobile app. A backend runs the video through a
+**5-layer forensic fraud check**, and only if it passes does an AI model detect
+the damage and estimate its severity and repair cost.
 
-AIVALA provides customer-facing screens for vehicle evidence recording, incident details, claim progress and verification results. This repository contains **mobile frontend source only**, with professional technical documentation and screenshots captured from the supplied application demo video.
+> The mobile-app-only documentation (screenshots, APK/IPA build) lives in
+> [`README_APP.md`](README_APP.md) and [`docs/`](docs/).
 
-**Build status:** The Android native project is included, and the uploaded iOS Swift/Xcode files are partial references (not a complete iOS project).
+## How it works
 
-## Application walkthrough
+```
+Mobile app (React + Capacitor)
+        │  video + claim details + plate + names
+        ▼
+Evidence gateway  (FastAPI, backend/backend/main.py, port 8010)
+        │  5-layer forensic waterfall (fraud_pipeline.py)
+        │  ── first failing layer rejects the claim ──
+        ▼
+YOLO damage detection (port 8001)  →  Qwen3-VL severity (port 7860)
+        ▼
+Result + cryptographic audit receipt back to the app
+```
 
-The images below are **frames from the supplied AIVALA customer demo recording**, not illustrations or simulated screenshots. They show the user-facing screens available in that recording. Login, registration and the insurer dashboard are not shown, so screenshots for those views have not been invented. The screenshots demonstrate UI states, not independently verified backend processing or payment execution.
+### The five layers
 
-### Step 1 — Open the customer dashboard
+| Layer | Checks | Rejects when |
+|---|---|---|
+| 1 — Metadata | Container/EXIF integrity | Editing-app or video-site tags, post-production signals |
+| 2 — Duplicates | Perceptual hashes against earlier approved claims | Same clip, time-reversed clip, or same car from another angle |
+| 3 — Tampering | Screen re-recording, generative edits, ELA heuristics | Video of a screen, or locally edited footage |
+| 4 — Face | Face detection, then a deepfake/liveness check on any face found | A face is present and judged synthetic. If no face is found, the layer abstains. |
+| 5 — Registration | Plate → registered owner lookup | Plate unknown, or **none** of the supplied names matches the owner |
 
-After authentication, the customer can view saved claims, inspect summary counts, and select **Start New Claim**.
+Notes:
 
-![AIVALA customer dashboard with claim summaries and Start New Claim action](docs/screenshots/customer-dashboard.png)
+- **Layer 4** behaviour when no face is found is set by `FACE_GATE_ENFORCED` in
+  `backend/backend/fraud_pipeline.py`: `False` abstains and passes, `True`
+  rejects with `REJECTED_NO_FACE_DETECTED`.
+- **Layer 5** accepts the claim if *either* the "Policyholder Name" typed in the
+  claim form *or* the logged-in account name matches the plate's owner. The plate
+  comes from the "Vehicle Registration" box and is compared ignoring case,
+  spaces and hyphens. It currently checks a small **synthetic** dataset
+  (`backend/backend/data/synthetic_registration_dataset.py`), e.g.
+  `MH12AB1234` → "Rahul Sharma". If the plate or every name is blank, Layer 5
+  is skipped.
+- A claim's fingerprint is stored (for Layer 2) **only after it passes all five
+  layers and the damage analysis completes**. Rejected claims are not stored.
+- The TruFor / Noiseprint++ / F3-Net names in the code refer to handcrafted
+  heuristics inspired by those papers; no trained weights for them are loaded.
 
-### Step 2 — Record vehicle damage
+## Repository layout
 
-Choose the auto insurance claim flow and record a short video of the vehicle with the camera interface.
+```
+AIVALA_V3/               React + Capacitor mobile app (Android project included)
+backend/backend/         Evidence gateway, 5-layer pipeline, auth, tests
+Huggingface Space files/ Dockerised YOLO + Qwen servers for Hugging Face Spaces
+models/                  Qwen3-VL car-damage LoRA adapter (weights not in git)
+docs/                    App, APK, iOS and troubleshooting guides
+SETUP.md                 Backend setup details and known issues
+REMEDIATION_REPORT.md    History of past pipeline fixes
+```
 
-![AIVALA vehicle evidence recording screen](docs/screenshots/vehicle-recording.png)
+## Quick start (backend + forensics, Windows)
 
-### Step 3 — Preview the recorded evidence
+Requires Python 3.10+.
 
-Review the captured clip before proceeding. The UI provides a recording confirmation and the next action.
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements-forensics.txt
+python verify_install.py
+python -m pytest backend/backend/tests/ -v
+```
 
-![AIVALA recorded evidence preview with Continue action](docs/screenshots/video-preview.png)
+Start the gateway:
 
-### Step 4 — Complete incident details
+```powershell
+cd backend\backend
+uvicorn main:app --host 127.0.0.1 --port 8010
+```
 
-Enter the required incident and vehicle information, select damage types and parts, and start analysis. The displayed example contains sample values from the video.
+Without the AI servers, a claim that passes all five layers returns
+`503 INFERENCE_UNAVAILABLE` at the damage-analysis step.
 
-![AIVALA incident form with damage selection and Start AI Analysis](docs/screenshots/incident-details.png)
+### Full local stack (GPU)
 
-### Step 5 — Follow claim processing
+`python setup_local_ai.py` creates `.venv`, installs the pinned dependencies and
+downloads the Qwen base model; `python start_local_ai.py` (or
+`start_local_ai.bat`) then launches the Qwen server (7860), the YOLO server
+(8001) and the gateway (8010), with an optional ngrok tunnel. Copy
+`.env.local.example` to `.env.local` first. `python aivala_preflight.py` lists
+anything still missing.
 
-The progress interface reports the verification workflow while the application is awaiting and handling analysis results. The stages shown are user-facing status indicators, not independently measured progress percentages.
+### Frontend
 
-![AIVALA processing screen showing verification stages](docs/screenshots/claim-processing.png)
-
-### Step 6 — Receive the analysis completion state
-
-Once processing finishes, the frontend displays a completion message and recorded verification stages.
-
-![AIVALA analysis complete screen](docs/screenshots/analysis-complete.png)
-
-### Step 7 — Review the claim result
-
-The result screen summarizes the displayed settlement estimate, assessment outcome, and verification status. Amounts shown come from the recorded demo session.
-
-![AIVALA result screen showing an example estimate](docs/screenshots/claim-result.png)
-
-### Step 8 — Inspect verification details
-
-Expand the security verification panel to review its five stages and the returned audit information.
-
-![AIVALA five-stage verification panel](docs/screenshots/security-pipeline.png)
-
-### Step 9 — Check damage and cost breakdown
-
-Inspect the detected damage category and a breakdown of the estimate provided in the demo session.
-
-![AIVALA damage assessment and repair cost breakdown](docs/screenshots/damage-assessment.png)
-
-### Step 10 — Select a settlement preference
-
-The customer can view repair coordination and cash-payment choices. **This screen records a preference; it does not execute a real payment or garage booking.**
-
-![AIVALA repair coordination and cash payout preference screen](docs/screenshots/settlement-options.png)
-
-## Mobile technology stack
-
-- **Shared frontend:** React 18, TypeScript, Vite, Tailwind CSS, React Router
-- **Authentication:** Firebase Authentication (requires configured credentials/account)
-- **Evidence and history:** in-browser video recording, localStorage, IndexedDB, and API uploads
-- **Android:** Capacitor 8 and the included Android Gradle project
-- **iOS:** Capacitor 8 with Xcode; the supplied Xcode sources are references, not a complete buildable iOS project
-
-The application calls a separate verification API for live claim results. The backend and AI model weights are **not included in this mobile-source repository**. The insurer pages show demo data and are not a production claims management system.
-
-
-## Run the frontend in Cursor or a terminal
-
-Use Node.js 22+ and npm:
-
-```bash
+```powershell
 cd AIVALA_V3
-npm ci
+npm install        # use npm ci if the lockfile matches your platform
 npm run typecheck
 npm run dev
 ```
 
-Open the local address printed by Vite (normally `http://localhost:5173`). To exercise authenticated claims or live verification, configure the team's supported Firebase account and verification gateway as described in [`docs/LOCAL_SETUP.md`](docs/LOCAL_SETUP.md). Never commit credentials or local `.env` files.
+Copy `AIVALA_V3/.env.example` to `AIVALA_V3/.env` and set `VITE_GATEWAY_URL` to
+the gateway address. The gateway listens on port **8010** by default, and on a
+physical phone it must be a reachable **HTTPS** URL (for example the ngrok
+address) — `localhost` on a phone is the phone itself. Building the Android APK
+is covered in [`docs/ANDROID_APK_GUIDE.md`](docs/ANDROID_APK_GUIDE.md).
 
-## Build Android APK
+## Files that are not in the repository
 
-The source already includes `AIVALA_V3/android`. **Do not run `npx cap add android` again.**
+`.gitignore` excludes model weights (`*.pt`, `*.onnx`, `*.safetensors`), local
+databases, videos, `.env` files, `node_modules/` and build output. After cloning
+you must supply these separately:
 
-```bash
-cd AIVALA_V3
-npm ci
-npm run typecheck
-npm run build
-npx cap sync android
-npx cap open android
-```
+- `final_best.pt` — YOLO damage weights (repository root)
+- `models/qwen3-vl-4b-car-damage-lora/adapter_model.safetensors` — Qwen adapter
+- `backend/backend/data/models/face_detection_yunet_2023mar.onnx` — face
+  detector (download command in [`SETUP.md`](SETUP.md))
 
-Use Android Studio with the project's required Android SDK and JDK to build or sign an APK. Expected debug output after a successful build: `AIVALA_V3/android/app/build/outputs/apk/debug/app-debug.apk`.
+`model_checksums.json` lists the expected SHA-256 values for the weights.
 
-See [`docs/ANDROID_APK_GUIDE.md`](docs/ANDROID_APK_GUIDE.md). No device/APK functionality is represented as tested by this package.
+## Configuration
 
-## Prepare iOS project and export an IPA
+| Variable | Purpose |
+|---|---|
+| `AIVALA_AUTH_REQUIRED` | `1` to require a Firebase login token (default off — set it in production) |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Server-side Firebase credentials, for production |
+| `AIVALA_ALLOWED_ORIGINS` | CORS origins allowed to call the gateway |
+| `AIVALA_AUDIT_SECRET` | Signing secret for audit receipts |
+| `AIVALA_DEV_POLICYHOLDER` | Account name to use for Layer 5 when auth is off (testing) |
+| `AI_INFERENCE_SERVER_URL` / `VLM_SEVERITY_URL` | Where the YOLO and Qwen servers are |
+| `DEV_TESTING_MODE` | Leave `false`; `true` disables three Layer 3 checks |
 
-**Requires a Mac with Xcode and Apple signing.** The files under `ios-source-reference/` are **not** a complete `AIVALA_V3/ios` directory. Start from a generated Capacitor iOS platform rather than copying the incomplete project over it.
+## Known issues
 
-```bash
-cd AIVALA_V3
-npm ci
-npm run typecheck
-npm run build
-npm install --save-exact @capacitor/ios@8.3.4
-npx cap add ios       # once only, when no complete ios/ directory exists
-npx cap sync ios
-npx cap open ios
-```
+- `test_local_reverse_search_is_truthful_skip` in
+  `backend/backend/tests/test_gateway_contract.py` is out of date (it tests the
+  old reverse-search Layer 5) and fails.
+- Layer 5 uses a small synthetic plate list and is skipped when the plate or
+  name is blank.
+- The Hugging Face Docker build needs checking (the weights file, OpenCV system
+  libraries and the `curl` health check in `start.sh`).
+- More in [`SETUP.md`](SETUP.md); its Layer 4 and Layer 5 sections predate the
+  current behaviour described above.
 
-Reconcile the bundle ID and iOS project settings, test on an iPhone, and use Xcode **Product → Archive → Distribute App** with authorized signing to export an IPA. After a successful iOS scaffold, commit the new iOS source and updated package lockfile to make the repo reproducible.
+## Privacy
 
-See [`docs/IOS_IPA_GUIDE.md`](docs/IOS_IPA_GUIDE.md) and [`docs/IOS_PROJECT_FILES.md`](docs/IOS_PROJECT_FILES.md). No signed IPA is present.
-
-## Repository files
-
-```text
-AIVALA_V3/
-  src/                    # frontend pages, components and utilities
-  android/                # existing native Android source (combined/Android bundle)
-  package.json
-  package-lock.json
-  capacitor.config.json
-  vite.config.ts
-  .env.example
-ios-source-reference/        # supplied partial Xcode / Swift references
-docs/
-  screenshots/            # actual demo video frames used above
-  LOCAL_SETUP.md
-  ANDROID_APK_GUIDE.md
-  IOS_IPA_GUIDE.md
-  IOS_PROJECT_FILES.md
-  USER_WORKFLOW.md
-  GITHUB_UPLOAD.md
-.gitignore
-README.md
-```
-
-Only source and documentation are provided. Generated bundles (`dist/`, `node_modules/`), local databases and recordings, signing certificates/keystores, secret configuration, and developer prep material are excluded.
-
-## Documentation
-
-- [Application steps and screenshots](docs/USER_WORKFLOW.md)
-- [Local frontend setup](docs/LOCAL_SETUP.md)
-- [Android APK guide](docs/ANDROID_APK_GUIDE.md)
-- [iOS IPA guide](docs/IOS_IPA_GUIDE.md)
-- [Uploaded iOS reference file details](docs/IOS_PROJECT_FILES.md)
-- [Exactly what to upload to GitHub](docs/GITHUB_UPLOAD.md)
-- [Troubleshooting](docs/TROUBLESHOOTING.md)
-
-## Privacy and verification
-
-Screenshots are real demonstration frames and show sample on-screen data, not evidence of a signed native build or completed live verification. Do not commit private insurance evidence, access tokens, test accounts or signing files.
+Never commit private insurance evidence, tokens, test accounts, signing files or
+`.env` files.
