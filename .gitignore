@@ -96,3 +96,6 @@ Thumbs.db
 **/Pods/
 # Generated Capacitor web assets inside iOS platform (recreated with cap sync)
 AIVALA_V3/ios/App/App/public/
+
+# Claude Code local settings
+.claude/

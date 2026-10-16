@@ -30,25 +30,8 @@ Result + cryptographic audit receipt back to the app
 | 1 — Metadata | Container/EXIF integrity | Editing-app or video-site tags, post-production signals |
 | 2 — Duplicates | Perceptual hashes against earlier approved claims | Same clip, time-reversed clip, or same car from another angle |
 | 3 — Tampering | Screen re-recording, generative edits, ELA heuristics | Video of a screen, or locally edited footage |
-| 4 — Face | Face detection, then a deepfake/liveness check on any face found | A face is present and judged synthetic. If no face is found, the layer abstains. |
-| 5 — Registration | Plate → registered owner lookup | Plate unknown, or **none** of the supplied names matches the owner |
-
-Notes:
-
-- **Layer 4** behaviour when no face is found is set by `FACE_GATE_ENFORCED` in
-  `backend/backend/fraud_pipeline.py`: `False` abstains and passes, `True`
-  rejects with `REJECTED_NO_FACE_DETECTED`.
-- **Layer 5** accepts the claim if *either* the "Policyholder Name" typed in the
-  claim form *or* the logged-in account name matches the plate's owner. The plate
-  comes from the "Vehicle Registration" box and is compared ignoring case,
-  spaces and hyphens. It currently checks a small **synthetic** dataset
-  (`backend/backend/data/synthetic_registration_dataset.py`), e.g.
-  `MH12AB1234` → "Rahul Sharma". If the plate or every name is blank, Layer 5
-  is skipped.
-- A claim's fingerprint is stored (for Layer 2) **only after it passes all five
-  layers and the damage analysis completes**. Rejected claims are not stored.
-- The TruFor / Noiseprint++ / F3-Net names in the code refer to handcrafted
-  heuristics inspired by those papers; no trained weights for them are loaded.
+| 4 — Face | If a face is spotted, a deepfake/liveness check runs on it | The face is judged to be a deepfake |
+| 5 — Registration | Plate → registered owner lookup; the typed Policyholder Name or the account name may match | Plate unknown, or none of the names matches the owner |
 
 ## Repository layout
 
@@ -138,12 +121,9 @@ you must supply these separately:
 - `test_local_reverse_search_is_truthful_skip` in
   `backend/backend/tests/test_gateway_contract.py` is out of date (it tests the
   old reverse-search Layer 5) and fails.
-- Layer 5 uses a small synthetic plate list and is skipped when the plate or
-  name is blank.
 - The Hugging Face Docker build needs checking (the weights file, OpenCV system
   libraries and the `curl` health check in `start.sh`).
-- More in [`SETUP.md`](SETUP.md); its Layer 4 and Layer 5 sections predate the
-  current behaviour described above.
+- More in [`SETUP.md`](SETUP.md); its Layer 4 and Layer 5 sections are out of date.
 
 ## Privacy
 
