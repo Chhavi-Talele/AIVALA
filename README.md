@@ -42,6 +42,15 @@ Result + cryptographic audit receipt back to the app
 | Hosting image | `Huggingface Space files/Dockerfile` | Packages the AI servers for Hugging Face Spaces | Docker |
 | Insurer dashboard | `AIVALA_V3/src/app/pages/web` | Demo screens for claims, analytics and settings | React |
 
+### Models
+
+| Model | Used for | Location | Details |
+|---|---|---|---|
+| YOLO11 damage detector | Finds and labels vehicle damage in the video (runs after the five layers pass) | `final_best.pt`, served by `Huggingface Space files/ai_inference_server.py` | Ultralytics YOLO, 768 px inference, results filtered by the damage type the claimant reports |
+| Qwen3-VL-4B-Instruct + car-damage LoRA | Describes the severity of the detected damage | `models/qwen3-vl-4b-car-damage-lora`, served by `severity_api.py` | Base model `Qwen/Qwen3-VL-4B-Instruct`; LoRA rank 8, alpha 16 on the q/k/v/o projections; trained 3 epochs on 503 examples, 40 for validation; 4-bit loading supported |
+| YuNet face detector | Finds faces for Layer 4 | `backend/backend/data/models/face_detection_yunet_2023mar.onnx` | ONNX model from the OpenCV Zoo; UltraFace, MTCNN, RetinaFace or Haar cascades act as fallbacks |
+| Forensic heuristics | Layers 1–3 and the Layer 4 deepfake check | `backend/backend/fraud_pipeline.py` | Handcrafted methods, not trained networks: perceptual hashing, ELA, optical flow, noise residuals, and frequency analysis inspired by F3-Net |
+
 ### The five layers
 
 | Layer | Checks | Rejects when |
@@ -109,19 +118,6 @@ the gateway address. The gateway listens on port **8010** by default, and on a
 physical phone it must be a reachable **HTTPS** URL (for example the ngrok
 address) — `localhost` on a phone is the phone itself. Building the Android APK
 is covered in [`docs/ANDROID_APK_GUIDE.md`](docs/ANDROID_APK_GUIDE.md).
-
-## Files that are not in the repository
-
-`.gitignore` excludes model weights (`*.pt`, `*.onnx`, `*.safetensors`), local
-databases, videos, `.env` files, `node_modules/` and build output. After cloning
-you must supply these separately:
-
-- `final_best.pt` — YOLO damage weights (repository root)
-- `models/qwen3-vl-4b-car-damage-lora/adapter_model.safetensors` — Qwen adapter
-- `backend/backend/data/models/face_detection_yunet_2023mar.onnx` — face
-  detector (download command in [`SETUP.md`](SETUP.md))
-
-`model_checksums.json` lists the expected SHA-256 values for the weights.
 
 ## Configuration
 
