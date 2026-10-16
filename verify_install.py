@@ -180,7 +180,7 @@ for module, package, note in [
 section("Tier 3 — Damage inference and valuation (weights NOT in this archive)")
 
 for path, what in [
-    (ROOT / "final_best.pt", "YOLO11 damage detection weights"),
+    (ROOT / "final_best.pt", "YOLO26 damage detection weights"),
     (ROOT / "models" / "qwen3-vl-4b-car-damage-lora", "Qwen VLM LoRA adapter"),
     (ROOT / "models" / "qwen3-vl-4b-instruct", "Qwen VLM base model"),
 ]:

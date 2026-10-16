@@ -12,7 +12,7 @@ something that was never going to start.
 | 2 | Evidence gateway (FastAPI, `:8010`) | **Starts and serves.** Forensics run for real. |
 | 3 | YOLO damage inference (`:8001`), Qwen severity (`:7860`) | **Does not run.** Model weights are not in this archive. |
 
-Tier 3 needs `final_best.pt` (YOLO11 weights) and a multi-GB Qwen VLM plus its
+Tier 3 needs `final_best.pt` (YOLO26 weights) and a multi-GB Qwen VLM plus its
 LoRA adapter. Those were not present in the archive I was given and I have no
 way to reconstruct them. A claim posted to `/verify-claim` will therefore run
 the full forensic waterfall correctly and then return
