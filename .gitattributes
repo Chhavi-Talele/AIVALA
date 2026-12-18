@@ -4,3 +4,6 @@ models/**/*.bin filter=lfs diff=lfs merge=lfs -text
 
 models/qwen3-vl-4b-car-damage-lora/adapter_config.json -text
 
+
+.env.local -text
+
