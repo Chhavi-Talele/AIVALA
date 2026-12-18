@@ -257,7 +257,8 @@ def _convert_webm_to_mp4(src: str, dst: str) -> bool:
 
     # Strategy 3: System ffmpeg CLI
     try:
-        cmd_sys = ["ffmpeg", "-y", "-i", src, "-c:v", "libx264", "-preset", "ultrafast", dst]
+        ffmpeg_exe = os.getenv("AIVALA_FFMPEG_BIN", "").strip() or "ffmpeg"
+        cmd_sys = [ffmpeg_exe, "-y", "-i", src, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", dst]
         res_sys = subprocess.run(cmd_sys, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if res_sys.returncode == 0 and os.path.exists(dst) and os.path.getsize(dst) > 0:
             return True

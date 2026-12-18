@@ -77,6 +77,34 @@ Check `http://127.0.0.1:8010/health`; API documentation is at
 `http://127.0.0.1:8010/docs`. Without the YOLO and Qwen services, a claim that
 passes the forensic layers cannot complete model analysis.
 
+### Linux gateway-only installation
+
+For a headless Ubuntu host, install Python with venv support, FFmpeg, and
+FFprobe. From the repository root:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y python3 python3-venv ffmpeg
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements_gateway_linux.txt
+python -m pip check
+mkdir -p "$HOME/.local/share/aivala"
+export AIVALA_SECURITY_DB="$HOME/.local/share/aivala/security.sqlite3"
+python -m uvicorn --app-dir backend/backend main:app --host 127.0.0.1 --port 8010
+```
+
+In another terminal, check `curl -i http://127.0.0.1:8010/health` and
+`curl -i http://127.0.0.1:8010/readiness`. Health returns HTTP 200. Readiness
+returns HTTP 503 while the model services are unavailable. Claims that reach
+inference return `INFERENCE_UNAVAILABLE` until those services are running.
+Set `AIVALA_FFMPEG_BIN` to an absolute FFmpeg executable path if it is not on
+`PATH`. The selected FFmpeg build must support the `libx264` encoder.
+For authenticated deployments, install `firebase-admin==6.9.0` and configure
+the credentials described below. Gateway-only operation does not need model
+weights or the GPU dependency set.
+
 ## Authentication and local settings
 
 The gateway defaults to local development without required authentication.
