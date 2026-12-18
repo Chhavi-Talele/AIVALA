@@ -205,15 +205,17 @@ def stop_processes(processes: list[subprocess.Popen]) -> None:
                 process.wait(timeout=3)
             except Exception:
                 pass
-    cleanup_stale_tunnels()
 
 
 def main() -> int:
     print("=" * 72)
     print("  AIVALA Local GPU AI Server & Mobile Remote Tunnel")
     print("=" * 72)
+    vaahan_api_key = os.environ.pop("AIVALA_VAHAAN_API_KEY", "")
+    developer_forensics_code = os.environ.pop("AIVALA_DEV_FORENSICS_CODE", "")
     configure_media_path()
     processes: list[subprocess.Popen] = []
+    enable_tunnel = _truthy(os.environ.get("AIVALA_ENABLE_TUNNEL")) and not _truthy(os.environ.get("AIVALA_SKIP_TUNNEL"))
 
     try:
         if not run_preflight(strict=True):
@@ -240,8 +242,11 @@ def main() -> int:
         if not wait_for_health(f"http://127.0.0.1:{INFERENCE_PORT}/health", "YOLO Inference API", yolo, 90):
             raise RuntimeError("YOLO Inference API failed its health check")
 
-        enable_tunnel = _truthy(os.environ.get("AIVALA_ENABLE_TUNNEL")) and not _truthy(os.environ.get("AIVALA_SKIP_TUNNEL"))
         gateway_env = os.environ.copy()
+        if vaahan_api_key:
+            gateway_env["AIVALA_VAHAAN_API_KEY"] = vaahan_api_key
+        if developer_forensics_code:
+            gateway_env["AIVALA_DEV_FORENSICS_CODE"] = developer_forensics_code
         gateway_env["AI_INFERENCE_SERVER_URL"] = f"http://127.0.0.1:{INFERENCE_PORT}/analyze-video"
         gateway_env.setdefault("AIVALA_AUTH_REQUIRED", "1" if enable_tunnel else "0")
         print(f"\n[3/4] Launching Evidence Verification Gateway (port {SECURITY_PORT})...")
@@ -284,8 +289,17 @@ def main() -> int:
         return 1
     finally:
         stop_processes(processes)
+        if enable_tunnel:
+            cleanup_stale_tunnels()
         print("[+] All AIVALA services stopped cleanly.")
 
 
 if __name__ == "__main__":
+    if os.name == "nt" and os.environ.get("AIVALA_SERVER_CONSOLE") != "1":
+        subprocess.Popen(
+            [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", "call", "start_local_ai.bat"],
+            cwd=ROOT_DIR,
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        raise SystemExit(0)
     raise SystemExit(main())

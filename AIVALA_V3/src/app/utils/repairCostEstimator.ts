@@ -1,8 +1,9 @@
 /**
  * Repair Cost Estimation Engine for AIVALA
  *
- * Computes repair costs from Hugging Face Space YOLO detections using:
- * - Indian auto repair market-rate base cost table, reduced by 10% (per damage label)
+ * Computes repair costs from the Qwen-identified damage findings using:
+ * - Indian auto repair market-rate base cost table, reduced by 10% per label
+ * - A 56.25% uplift over the original conservative estimate (25% above the prior update)
  * - Severity multiplier (none/minor/semi_minor/moderate/semi_moderate/semi_severe/severe)
  * - Claimant-reported damage location, affected-part count, and extent
  * - Labor overhead and GST
@@ -31,6 +32,7 @@ export interface DamageContext {
 
 export interface RepairEstimateOptions {
   damageContext?: DamageContext;
+  vehicleOnRoadPrice?: number;
 }
 
 export interface PerDetectionCost {
@@ -39,6 +41,7 @@ export interface PerDetectionCost {
   baseCost: number;
   severityMultiplier: number;
   contextMultiplier: number;
+  vehicleValueMultiplier: number;
   finalPartsCost: number;
   laborCost: number;
 }
@@ -60,6 +63,10 @@ export interface CostBreakdown {
   totalCost: number;
   /** Combined adjustment from claimant-supplied location, part count, and extent */
   contextMultiplier?: number;
+  /** Vehicle-value adjustment applied to parts and labor. */
+  vehicleValueMultiplier?: number;
+  /** Mumbai entry-variant on-road estimate captured on the claim. */
+  vehicleOnRoadPrice?: number;
   damageContext?: DamageContext;
 }
 
@@ -68,6 +75,10 @@ export interface CostBreakdown {
 // ---------------------------------------------------------------------------
 
 const PRICE_REDUCTION_FACTOR = 0.9;
+const ESTIMATE_UPLIFT_FACTOR = 1.5625;
+const VEHICLE_VALUE_REFERENCE = 1_000_000;
+const MIN_VEHICLE_VALUE_MULTIPLIER = 0.75;
+const MAX_VEHICLE_VALUE_MULTIPLIER = 1.5;
 
 const BASE_COST_TABLE: Record<string, number> = {
   dent: 8_000,
@@ -164,32 +175,55 @@ function damageContextMultiplier(context?: DamageContext): number {
   return Math.round(combined * 100) / 100;
 }
 
+/**
+ * Apply a damped vehicle-value adjustment: each 4× change in vehicle value
+ * changes estimated repair pricing by 2×. Bounds keep this contextual input
+ * from overwhelming the damage-based estimate. Missing prices are neutral.
+ */
+function getVehicleValueMultiplier(vehicleOnRoadPrice?: number): number {
+  const price = Number(vehicleOnRoadPrice);
+  if (!Number.isFinite(price) || price <= 0) return 1;
+
+  const raw = Math.pow(price / VEHICLE_VALUE_REFERENCE, 0.5);
+  const bounded = Math.min(
+    MAX_VEHICLE_VALUE_MULTIPLIER,
+    Math.max(MIN_VEHICLE_VALUE_MULTIPLIER, raw),
+  );
+  return Math.round(bounded * 100) / 100;
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
 /**
- * Estimate the total repair cost for a set of YOLO damage detections.
+ * Estimate the total repair cost for a set of Qwen damage findings.
  *
- * @param detections - Array of detection results from the HF Space API.
+ * @param detections - Array of aggregated damage findings from the inference API.
  * @param options - Claimant-reported damage context used for valuation.
  */
 export function estimateRepairCost(
   detections: DetectionInput[],
   options: RepairEstimateOptions = {},
 ): CostBreakdown {
-  const LABOR_RATE = 0.15; // 15 % of discounted parts cost, min ₹450 per detection
+  const LABOR_RATE = 0.15; // 15% of adjusted parts cost; minimum is uplifted from ₹450
   const GST_RATE = 0.18;
-  const MIN_LABOR_PER_ITEM = 500 * PRICE_REDUCTION_FACTOR;
+  const MIN_LABOR_PER_ITEM = Math.round(
+    500 * PRICE_REDUCTION_FACTOR * ESTIMATE_UPLIFT_FACTOR,
+  );
   const contextMultiplier = damageContextMultiplier(options.damageContext);
+  const vehicleValueMultiplier = getVehicleValueMultiplier(options.vehicleOnRoadPrice);
+  const vehicleOnRoadPrice = Number(options.vehicleOnRoadPrice) > 0
+    ? Number(options.vehicleOnRoadPrice)
+    : undefined;
 
   const items: PerDetectionCost[] = detections
     .filter((d) => (d.severity || "moderate") !== "none")
     .map((det) => {
-      const base = getBaseCost(det.label);
+      const base = Math.round(getBaseCost(det.label) * ESTIMATE_UPLIFT_FACTOR);
       const sevMul = SEVERITY_MULTIPLIER[det.severity || "moderate"] ?? 1.0;
 
-      const partsCost = Math.round(base * sevMul * contextMultiplier);
+      const partsCost = Math.round(base * sevMul * contextMultiplier * vehicleValueMultiplier);
       const labor = Math.max(MIN_LABOR_PER_ITEM, Math.round(partsCost * LABOR_RATE));
 
       return {
@@ -198,6 +232,7 @@ export function estimateRepairCost(
         baseCost: base,
         severityMultiplier: sevMul,
         contextMultiplier,
+        vehicleValueMultiplier,
         finalPartsCost: partsCost,
         laborCost: labor,
       };
@@ -213,6 +248,8 @@ export function estimateRepairCost(
       gst: 0,
       totalCost: 0,
       contextMultiplier,
+      vehicleValueMultiplier,
+      vehicleOnRoadPrice,
       damageContext: options.damageContext,
     };
   }
@@ -232,6 +269,8 @@ export function estimateRepairCost(
     gst,
     totalCost,
     contextMultiplier,
+    vehicleValueMultiplier,
+    vehicleOnRoadPrice,
     damageContext: options.damageContext,
   };
 }

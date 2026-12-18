@@ -6,8 +6,7 @@ import { Label } from "@/app/components/ui/label";
 import { ArrowLeft, Wrench, Banknote, Zap, Clock } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
-import type { HFAnalysisResult } from "@/app/utils/huggingFaceService";
-import { parseStoredAnalysis, readStoredAnalysis } from "@/app/utils/securityBackendService";
+import { useStoredAnalysis } from "@/app/utils/useStoredAnalysis";
 import { readAccountJson, writeAccountJson } from "@/app/utils/accountStorage";
 
 export default function SettlementScreen() {
@@ -15,15 +14,13 @@ export default function SettlementScreen() {
   const navigate = useNavigate();
   const [selected, setSelected] = useState("repair");
 
-  // Read AI analysis for dynamic cost values
-  const storedAnalysis = readStoredAnalysis(claimId);
-  const aiData: HFAnalysisResult | null = parseStoredAnalysis(storedAnalysis);
+  const { analysis: aiData } = useStoredAnalysis(claimId);
   const isNoDamage = Boolean(aiData?.isNoDamage);
   const isRejected = Boolean(aiData?.isRejected || aiData?.outcome === "FORENSIC_REJECTION");
   const reviewRequired = Boolean(
-    aiData?.outcome === "REVIEW_REQUIRED" || aiData?.screenRecordingCheck?.flagged || aiData?.fiveStageSecurity?.overallStatus === "FLAGGED",
+    aiData?.outcome === "REVIEW_REQUIRED" || aiData?.screenRecordingCheck?.flagged || aiData?.fourStageSecurity?.overallStatus === "FLAGGED",
   );
-  const eligible = Boolean(aiData && !isNoDamage && !isRejected && !reviewRequired && (aiData.estimatedCost || 0) > 0);
+  const eligible = Boolean(aiData && !aiData.testMode && !isNoDamage && !isRejected && !reviewRequired && (aiData.estimatedCost || 0) > 0);
 
   const totalCost = aiData?.estimatedCost || 0;
   const cashPayout = Math.round(totalCost * 0.95);
@@ -175,7 +172,7 @@ export default function SettlementScreen() {
 
       <div className="p-4 bg-white border-t sticky bottom-0 z-10">
         <Button className="w-full" size="lg" onClick={confirmSettlement} disabled={!eligible}>
-          {!aiData ? "Result Required" : isNoDamage ? "No Settlement Available" : isRejected ? "Forensic Rejection" : reviewRequired ? "Review Required" : "Save Preferred Option"}
+          {!aiData ? "Result Required" : isNoDamage ? "No Settlement Available" : isRejected ? "Recording needs attention" : reviewRequired ? "Review Required" : "Save Preferred Option"}
         </Button>
       </div>
     </div>

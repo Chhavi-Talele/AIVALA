@@ -10,6 +10,7 @@ import {
 import { Badge } from "@/app/components/ui/badge";
 import { OfflineSync } from "@/app/components/OfflineSync";
 import { accountStorageKey, readAccountJson } from "@/app/utils/accountStorage";
+import { offlineStorage } from "@/app/utils/offlineStorage";
 
 import {
   PlusCircle,
@@ -38,15 +39,56 @@ export default function Dashboard() {
   );
 
   useEffect(() => {
+    let active = true;
+    let refreshVersion = 0;
     const refreshClaims = () => {
-      setRecentClaims(readAccountJson<any[]>("claims", []));
+      const version = ++refreshVersion;
+      const accountClaims = readAccountJson<any[]>("claims", []);
       setPendingDraft(
         readAccountJson<any | null>("pending_claim_draft", null),
       );
+      void Promise.all([
+        offlineStorage.getRecentClaimsAsync(),
+        offlineStorage.getAllClaimsAsync(),
+      ]).then(([storedRecentClaims, offlineClaims]) => {
+        if (!active || version !== refreshVersion) return;
+        const byId = new Map<string, any>();
+        const sources = [accountClaims, storedRecentClaims, offlineClaims];
+        for (const claims of sources) {
+          for (const source of claims) {
+            if (!source?.id) continue;
+            const claim = { ...source };
+            delete claim.videoBlob;
+            delete claim.videoData;
+            const current = byId.get(String(claim.id));
+            const claimTime = new Date(String(claim.lastModified || claim.updatedAt || claim.savedAt || claim.submittedAt || claim.createdAt || 0)).getTime() || 0;
+            const currentTime = current
+              ? new Date(String(current.lastModified || current.updatedAt || current.savedAt || current.submittedAt || current.createdAt || 0)).getTime() || 0
+              : -1;
+            if (!current || claimTime >= currentTime) {
+              byId.set(String(claim.id), { ...current, ...claim });
+            }
+          }
+        }
+        setRecentClaims(
+          [...byId.values()]
+            .sort((a, b) => {
+              const aTime = new Date(String(a.lastModified || a.updatedAt || a.savedAt || a.submittedAt || a.createdAt || 0)).getTime() || 0;
+              const bTime = new Date(String(b.lastModified || b.updatedAt || b.savedAt || b.submittedAt || b.createdAt || 0)).getTime() || 0;
+              return bTime - aTime;
+            })
+            .slice(0, 20),
+        );
+      }).catch((error) => {
+        console.warn("Could not merge local claim history:", error);
+        if (active) setRecentClaims(accountClaims);
+      });
     };
+    refreshClaims();
     window.addEventListener("aivala-offline-storage-changed", refreshClaims);
     window.addEventListener("storage", refreshClaims);
     return () => {
+      active = false;
       window.removeEventListener("aivala-offline-storage-changed", refreshClaims);
       window.removeEventListener("storage", refreshClaims);
     };
@@ -96,7 +138,7 @@ export default function Dashboard() {
     no_damage: "NO DAMAGE DETECTED",
     review_required: "REVIEW REQUIRED",
     flagged: "REVIEW REQUIRED",
-    rejected: "FORENSIC REJECTION",
+    rejected: "RECORDING NEEDS ATTENTION",
     system_error: "SYSTEM ERROR",
     pending_upload: "PROCESSING",
     processing: "PROCESSING",
@@ -191,7 +233,7 @@ export default function Dashboard() {
               </div>
 
               <div className="text-xs text-blue-100">
-                Forensic Rejections
+                Recordings needing attention
               </div>
 
             </CardContent>
@@ -215,7 +257,7 @@ export default function Dashboard() {
             </h3>
 
             <p className="text-green-100 mb-4 text-sm">
-              Quick AI-powered verification
+              Submit a damage recording and get an estimate
             </p>
 
             <Button

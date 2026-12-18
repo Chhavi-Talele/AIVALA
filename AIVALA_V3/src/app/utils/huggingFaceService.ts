@@ -1,9 +1,9 @@
 /**
  * Hugging Face Space AI Inference Integration for AIVALA
  *
- * Sends a video file to the HF Space `/analyze-video` endpoint, then
- * computes repair costs and fraud scores client-side using the real
- * detection results.
+ * Sends a video to the inference endpoint, where YOLO selects evidence
+ * frames and Qwen identifies and evaluates damage. Costs and fraud scores
+ * are computed client-side from Qwen's aggregated findings.
  */
 import { toast } from "sonner";
 import { Capacitor } from "@capacitor/core";
@@ -15,10 +15,20 @@ import {
 } from "./repairCostEstimator";
 import { computeFraudScore, type FraudAnalysis } from "./fraudScoreEngine";
 import { accountStorageKey, readAccountJson, writeAccountJson } from "./accountStorage";
+import { CAR_MODELS, CAR_MODEL_PRICE_AS_OF, CAR_MODEL_PRICE_CITY } from "../data/carModels";
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+
+export interface DamageFinding {
+  damage_type: string;
+  location?: string;
+  severity: string;
+  observations?: string[];
+  evidence_frame_id?: string;
+  bbox?: [number, number, number, number];
+}
 
 export interface DetectionItem {
   class_id?: number;
@@ -28,10 +38,12 @@ export interface DetectionItem {
   severity?: string;
   severity_note?: string;
   severity_source?: string;
+  damage_findings?: DamageFinding[];
 }
 
 export interface DetectionFrame {
   detection_id: string;
+  frame_id?: string;
   label: string;
   confidence: number;
   bbox: number[];
@@ -48,9 +60,10 @@ export interface DamageArea {
   cropImage?: string;
   severityLabel: string;
   severityNote?: string;
+  findings?: DamageFinding[];
 }
 
-export interface FiveStageSecurityItem {
+export interface FourStageSecurityItem {
   stage: number;
   name: string;
   shortName: string;
@@ -60,19 +73,14 @@ export interface FiveStageSecurityItem {
   metricValue?: string;
 }
 
-export interface FiveStageSecurityDetails {
-  overallStatus: "PASSED" | "FAILED" | "FLAGGED";
+export interface FourStageSecurityDetails {
+  overallStatus: "PASSED" | "FAILED" | "FLAGGED" | "BYPASSED";
   timestamp: string;
   schemaVersion?: number;
-  stage1_exif: FiveStageSecurityItem;
-  stage2_phash: FiveStageSecurityItem;
-  stage3_ela: FiveStageSecurityItem;
-  stage4_deepfake: FiveStageSecurityItem;
-  stage5_reverse_search: FiveStageSecurityItem;
-  /** Backward compatibility aliases */
-  stage3_duplicate?: FiveStageSecurityItem;
-  stage4_ela?: FiveStageSecurityItem;
-  stage5_vision_ledger?: FiveStageSecurityItem;
+  stage1_exif: FourStageSecurityItem;
+  stage2_phash: FourStageSecurityItem;
+  stage3_ela: FourStageSecurityItem;
+  stage4_registration: FourStageSecurityItem;
 }
 
 export interface ScreenRecordingCheck {
@@ -80,6 +88,30 @@ export interface ScreenRecordingCheck {
   confidence: number;
   evidence: string[];
   source: string;
+}
+
+export interface QwenCostEstimate {
+  totalCost: number;
+  partsCost: number;
+  laborCost: number;
+  gst: number;
+  model: string;
+  catalogMatches?: Array<Record<string, string | number>>;
+}
+
+export interface VehicleDetails {
+  lookup_status: "found" | "not_found" | "ambiguous" | "unavailable" | "unsupported" | "not_provided";
+  registration?: string;
+  claim_model?: string;
+  maker?: string;
+  model?: string;
+  maker_model?: string;
+  fuel_type?: string;
+  body_type?: string;
+  vehicle_class?: string;
+  manufacturing_month_year?: string;
+  rc_status?: string;
+  needs_review?: boolean;
 }
 
 export interface HFAnalysisResult {
@@ -91,6 +123,9 @@ export interface HFAnalysisResult {
   /** Computed client-side from detections */
   costBreakdown: CostBreakdown;
   estimatedCost: number;
+  /** Independent calculation returned by the local Qwen model. */
+  qwenCostEstimate?: QwenCostEstimate;
+  vehicleDetails?: VehicleDetails;
   /** Computed client-side from detections */
   fraudAnalysis: FraudAnalysis;
   fraudScore: number;
@@ -98,6 +133,8 @@ export interface HFAnalysisResult {
   damageAreas: DamageArea[];
   /** Whether the result came from a real HF Space call */
   isAiGenerated: boolean;
+  /** Result was produced with local test mode bypassing backend security checks. */
+  testMode?: boolean;
   /** Whether the claim failed/rejected due to 0 damage detections */
   isRejected?: boolean;
   /** A valid inference completed but found no eligible vehicle damage. */
@@ -106,13 +143,13 @@ export interface HFAnalysisResult {
   rejectionReason?: string;
   /** Detailed 3-line AI model decision rationale */
   modelReasoning?: string[];
-  /** Detailed 5-stage security system audit results */
-  fiveStageSecurity?: FiveStageSecurityDetails;
+  /** Detailed 4-stage security system audit results */
+  fourStageSecurity?: FourStageSecurityDetails;
   /** Claimant-supplied answers used by the VLM and pricing engine */
   damageContext?: DamageContext;
   /** VLM assessment of whether evidence appears to have been filmed from a display */
   screenRecordingCheck?: ScreenRecordingCheck;
-  /** Server-issued receipt for the completed local audit, separate from Layer 5. */
+  /** Server-issued receipt for the completed local audit, separate from Layer 4. */
   cryptographicLedgerReceipt?: string;
   outcome?: "DAMAGE_DETECTED" | "NO_DAMAGE_DETECTED" | "REVIEW_REQUIRED" | "FORENSIC_REJECTION" | "SYSTEM_ERROR";
 }
@@ -124,9 +161,11 @@ export interface HFAnalysisResult {
 export const DEFAULT_GATEWAY_URL = String(
   import.meta.env.VITE_GATEWAY_URL || "https://curfew-stump-tripod.ngrok-free.dev",
 ).replace(/\/+$/, "");
+const FORCE_TEST_GATEWAY_URL = import.meta.env.VITE_FORCE_GATEWAY_URL_FOR_TESTING === "true";
 
 /** Get the gateway URL configured by the user. */
 export function getHFSpaceURL(): string {
+  if (FORCE_TEST_GATEWAY_URL) return DEFAULT_GATEWAY_URL;
   const customUrl = localStorage.getItem("hf_space_url");
   const isStaleLocalUrl = Boolean(
     customUrl && /^(https?:\/\/)?(localhost|127\.0\.0\.1)(:\d+)?\/?$/i.test(customUrl.trim()),
@@ -210,7 +249,7 @@ function severityToScore(severity: string): number {
 // ---------------------------------------------------------------------------
 
 /**
- * Send a video to the Hugging Face Space for YOLO damage inference, then
+ * Send a video for YOLO frame selection and Qwen damage evaluation, then
  * compute repair costs and fraud score client-side.
  *
  * Throws on failure — the caller (ProcessingScreen) must handle errors.
@@ -234,6 +273,14 @@ export async function analyzeClaimVideo(
       : `claim_${claimId}.mp4`;
   formData.append("file", videoBlobOrFile, filename);
   const claimMeta = readAccountJson<Record<string, any>>(`claim_meta_${claimId}`, {});
+  const savedModelId = String(claimMeta.vehicleModelId || claimMeta.claimData?.vehicleModelId || "");
+  const savedModelName = String(claimMeta.vehicleModel || claimMeta.claimData?.vehicleModel || "");
+  const selectedModel = CAR_MODELS.find((model) => model.id === savedModelId)
+    || CAR_MODELS.find((model) => `${model.brand} ${model.model}` === savedModelName);
+  const vehicleModel = selectedModel ? `${selectedModel.brand} ${selectedModel.model}` : savedModelName;
+  const vehiclePrice = Number(claimMeta.vehicleOnRoadPrice || claimMeta.claimData?.vehicleOnRoadPrice)
+    || selectedModel?.mumbaiOnRoadPrice
+    || 0;
   const reportedDamageType =
     Array.isArray(claimMeta.damageTypes) && claimMeta.damageTypes.length > 0
       ? claimMeta.damageTypes.join(", ")
@@ -254,14 +301,23 @@ export async function analyzeClaimVideo(
   formData.append("damage_extent", damageContext.extent);
   formData.append("reported_damage_type", reportedDamageType);
   formData.append("incident_description", claimMeta.description || "");
+  // Send the selected record from the car price database to the inference API,
+  // so Qwen sees the same model and Mumbai on-road value used by the app.
+  formData.append("vehicle_model", vehicleModel);
+  formData.append("vehicle_model_id", selectedModel?.id || savedModelId);
+  formData.append("vehicle_model_year", String(claimMeta.vehicleModelYear || claimMeta.claimData?.vehicleModelYear || ""));
+  formData.append("vehicle_variant", String(claimMeta.vehicleVariant || claimMeta.claimData?.vehicleVariant || ""));
+  formData.append("vehicle_on_road_price", String(vehiclePrice));
+  formData.append("vehicle_price_city", String(claimMeta.vehiclePriceCity || claimMeta.claimData?.vehiclePriceCity || CAR_MODEL_PRICE_CITY));
+  formData.append("vehicle_price_as_of", String(claimMeta.vehiclePriceAsOf || claimMeta.claimData?.vehiclePriceAsOf || CAR_MODEL_PRICE_AS_OF));
 
-  // POST with 120s timeout (inference can be slow on CPU Spaces)
+  // Qwen evaluates multiple frames; the 3 FPS fallback can take several minutes.
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 120_000);
+  const timeoutId = setTimeout(() => controller.abort(), 1_800_000);
 
   let data: any;
   try {
-    onStatus?.("Running YOLO damage detection & severity analysis…");
+    onStatus?.("Selecting evidence frames and evaluating damage with Qwen…");
     const response = await fetch(endpoint, {
       method: "POST",
       body: formData,
@@ -311,7 +367,10 @@ export async function analyzeClaimVideo(
   onStatus?.("Computing repair cost estimate…");
 
   // Repair cost estimation
-  const costBreakdown = estimateRepairCost(detections, { damageContext });
+  const costBreakdown = estimateRepairCost(detections, {
+    damageContext,
+    vehicleOnRoadPrice: Number(claimMeta.vehicleOnRoadPrice) || undefined,
+  });
 
   // Fraud score computation
   onStatus?.("Running fraud analysis…");
@@ -346,6 +405,7 @@ export async function analyzeClaimVideo(
       cropImage: matchingCrop?.image,
       severityLabel: det.severity || "moderate",
       severityNote: det.severity_note,
+      findings: det.damage_findings,
     };
   });
 
@@ -360,8 +420,8 @@ export async function analyzeClaimVideo(
   const detectedNames = detections.map((d) => d.label).join(", ");
   const mathFormula = costBreakdown.items.length > 0
     ? costBreakdown.items.map((item) =>
-        `[${item.label}: Base ₹${item.baseCost.toLocaleString("en-IN")} × Severity ${item.severityMultiplier} × Damage context ${item.contextMultiplier} = Parts ₹${item.finalPartsCost.toLocaleString("en-IN")}]`
-      ).join("; ") + ` + Labor ₹${costBreakdown.laborCost.toLocaleString("en-IN")} + GST 18% (₹${costBreakdown.gst.toLocaleString("en-IN")}) = ₹${costBreakdown.totalCost.toLocaleString("en-IN")} Total`
+        `[${item.label}: Base ₹${item.baseCost.toLocaleString("en-IN")} × Severity ${item.severityMultiplier} × Damage context ${item.contextMultiplier} × Vehicle value ${item.vehicleValueMultiplier} = Parts ₹${item.finalPartsCost.toLocaleString("en-IN")}]`
+      ).join("; ") + ` + Labor ₹${costBreakdown.laborCost.toLocaleString("en-IN")} + GST 18% (₹${costBreakdown.gst.toLocaleString("en-IN")}) = ₹${costBreakdown.totalCost.toLocaleString("en-IN")} Total` + (costBreakdown.vehicleOnRoadPrice ? `; vehicle on-road value ₹${costBreakdown.vehicleOnRoadPrice.toLocaleString("en-IN")} (Mumbai)` : "")
     : "Parts ₹0 + Labor ₹0 + Tax ₹0 = ₹0 Total";
 
   const modelReasoning: string[] = [
@@ -406,7 +466,7 @@ export async function analyzeClaimVideo(
     outcome: screenRecordingCheck.flagged ? "REVIEW_REQUIRED" : isNoDamage ? "NO_DAMAGE_DETECTED" : "DAMAGE_DETECTED",
     rejectionReason,
     modelReasoning,
-    fiveStageSecurity: {
+    fourStageSecurity: {
       overallStatus: isRejected ? "FAILED" : "FLAGGED",
       timestamp: new Date().toISOString(),
       stage1_exif: {
@@ -430,16 +490,9 @@ export async function analyzeClaimVideo(
         status: "SKIPPED",
         details: "Direct inference bypassed visual tampering & ELA re-compression analysis.",
       },
-      stage4_deepfake: {
+      stage4_registration: {
         stage: 4,
-        name: "Layer 4: Deepfake & Face Liveness Verification",
-        shortName: "Deepfake & Liveness",
-        status: "SKIPPED",
-        details: "Direct inference bypassed facial skin texture & F3-Net analysis.",
-      },
-      stage5_reverse_search: {
-        stage: 5,
-        name: "Layer 5: Vehicle Registration & Policyholder Validation",
+        name: "Layer 4: Vehicle Registration & Policyholder Validation",
         shortName: "Registration Validation",
         status: "SKIPPED",
         details: "Direct inference bypassed gateway registration cross-validation audit.",

@@ -77,15 +77,15 @@ export default function ProcessingScreen() {
         }
 
         setState("uploading");
-        setStatusMsg("Sending claim to the verification service…");
+        setStatusMsg("Sending your claim…");
         const result = await verifyClaimWithSecurityBackend(videoFile, claimId!, (msg) => {
           if (cancelled) return;
           const lower = msg.toLowerCase();
           if (lower.includes("complete")) setState("saving");
-          else if (lower.includes("yolo") || lower.includes("analysis")) setState("detecting");
+          else if (lower.includes("analysis")) setState("detecting");
           else if (lower.includes("evidence") || lower.includes("verification")) setState("verifying");
           setStatusMsg(msg);
-        }, savedClaim?.videoFileName);
+        }, savedClaim?.videoFileName, true, savedClaim);
 
         if (cancelled) return;
 
@@ -188,7 +188,7 @@ export default function ProcessingScreen() {
           return;
         }
         setState("error");
-        setErrorMsg(err.message || "Pipeline execution failed.");
+        setErrorMsg(err.message || "We couldn’t complete the estimate. Please try again.");
       }
     }
 

@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title AIVALA Local GPU AI Infrastructure Launcher
+title AIVALA Server - Live Logs
 echo =========================================================
 echo  Starting AIVALA Local GPU AI Server ^& ngrok Mobile Tunnel
 echo =========================================================
@@ -11,7 +11,10 @@ if not exist ".venv\Scripts\python.exe" (
     goto :failed
 )
 
-".venv\Scripts\python.exe" "start_local_ai.py"
+set "AIVALA_SERVER_CONSOLE=1"
+set "PYTHONUNBUFFERED=1"
+chcp 65001 >nul
+powershell.exe -NoLogo -NoProfile -Command "$dir = New-Item -ItemType Directory -Path (Join-Path (Get-Location) '.tools\logs') -Force -ErrorAction Stop; $log = Join-Path $dir.FullName ('server-' + (Get-Date -Format yyyyMMdd-HHmmss-fff) + '.log'); Write-Host ('Writing live logs to ' + $log); & $env:ComSpec /d /c '.venv\Scripts\python.exe -u start_local_ai.py 2>&1' | Tee-Object -FilePath $log; exit $LASTEXITCODE"
 set "EXIT_CODE=%ERRORLEVEL%"
 if "%EXIT_CODE%"=="0" exit /b 0
 

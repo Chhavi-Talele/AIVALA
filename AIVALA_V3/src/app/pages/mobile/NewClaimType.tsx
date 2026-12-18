@@ -24,9 +24,9 @@ export default function NewClaimType() {
           <h1 className="text-2xl font-bold">New Claim</h1>
           <p className="text-gray-500 text-sm">Select insurance claim category</p>
         </div>
-        <Badge variant={networkStatus.isOnline ? "default" : "secondary"} className="gap-1">
-          {networkStatus.isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-          {networkStatus.isOnline ? 'Online' : 'Offline'}
+        <Badge variant={networkStatus.isServerReachable ? "default" : "destructive"} className="gap-1">
+          {networkStatus.isServerReachable ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+          {networkStatus.isServerReachable ? 'Uploads available' : 'Uploads unavailable'}
         </Badge>
       </div>
 
@@ -61,8 +61,8 @@ export default function NewClaimType() {
       <Card className="mt-6 bg-blue-50 border-blue-200">
         <CardContent className="p-4">
           <p className="text-sm text-blue-800">
-            <strong>Note:</strong> Most claims are processed within 5-10 minutes using AI verification.
-            {!networkStatus.isOnline && ' You can record offline - claim will upload automatically when online.'}
+            <strong>What happens next:</strong> Submit a recording to get a repair estimate.
+            {!networkStatus.isServerReachable && ' You can record now and upload later.'}
           </p>
         </CardContent>
       </Card>

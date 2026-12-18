@@ -4,7 +4,6 @@ import { Card, CardContent } from "@/app/components/ui/card";
 import { Badge } from "@/app/components/ui/badge";
 import {
   CheckCircle,
-  AlertTriangle,
   Eye,
   ArrowRight,
   Home,
@@ -12,18 +11,23 @@ import {
   ShieldAlert,
   Phone,
 } from "lucide-react";
-import type { HFAnalysisResult } from "@/app/utils/huggingFaceService";
-import FiveStageSecurityCard from "@/app/components/security/FiveStageSecurityCard";
-import { parseStoredAnalysis, readStoredAnalysis } from "@/app/utils/securityBackendService";
 import { readAccountJson } from "@/app/utils/accountStorage";
+import { useStoredAnalysis } from "@/app/utils/useStoredAnalysis";
+
+const vehicleLookupMessages = {
+  found: "Vehicle details retrieved from registration.",
+  not_found: "We couldn’t find vehicle details for this registration.",
+  ambiguous: "Please confirm your vehicle details.",
+  unavailable: "We couldn’t look up your vehicle details right now.",
+  unsupported: "Vehicle lookup is unavailable for this registration.",
+  not_provided: "No registration was available for this estimate.",
+};
 
 export default function ResultsScreen() {
   const { claimId } = useParams();
   const navigate = useNavigate();
 
-  // Read AI analysis from localStorage
-  const storedAnalysis = readStoredAnalysis(claimId);
-  const aiData: HFAnalysisResult | null = parseStoredAnalysis(storedAnalysis);
+  const { analysis: aiData, loaded: analysisLoaded } = useStoredAnalysis(claimId);
 
   // Rejected evidence can be persisted before an AI payload exists. Recover
   // its user-facing reason from the claim record so history remains actionable.
@@ -35,7 +39,7 @@ export default function ResultsScreen() {
       if (found?.status === "rejected") {
         localRejectedReason =
           found.rejectionReason ||
-          "Verification Failed: Evidence video did not pass security verification guidelines. Please record a new video.";
+          "We couldn’t verify this recording.";
       }
     } catch {
       // Ignore malformed local history and keep the normal empty-state screen.
@@ -43,14 +47,21 @@ export default function ResultsScreen() {
   }
 
   // If no AI data exists, show an error state
+  if (!aiData && !localRejectedReason && !analysisLoaded) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
+        <p className="text-sm text-gray-500">Loading saved analysis…</p>
+      </div>
+    );
+  }
+
   if (!aiData && !localRejectedReason) {
     return (
       <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-6">
         <XCircle className="h-16 w-16 text-red-400 mb-4" />
-        <h1 className="text-xl mb-2">No Analysis Data</h1>
+        <h1 className="text-xl mb-2">No estimate available</h1>
         <p className="text-gray-500 text-sm text-center mb-6">
-          No AI analysis results found for claim {claimId}. Please submit a
-          video for analysis first.
+          Submit a recording to get a repair estimate for this claim.
         </p>
         <Button onClick={() => navigate("/app/new-claim")}>
           Start New Claim
@@ -69,10 +80,10 @@ export default function ResultsScreen() {
   const outcome = aiData?.outcome || (localRejectedReason ? "FORENSIC_REJECTION" : isNoDamage ? "NO_DAMAGE_DETECTED" : screenReplayFlag ? "REVIEW_REQUIRED" : "DAMAGE_DETECTED");
   const isRejected = outcome === "FORENSIC_REJECTION" || Boolean(localRejectedReason || (aiData?.isRejected && !isNoDamage));
   const isReviewRequired = outcome === "REVIEW_REQUIRED" || screenReplayFlag;
-  const rejectionText =
-    localRejectedReason ||
-    aiData?.rejectionReason ||
-    "The submitted evidence did not contain enough verified vehicle damage to approve this claim.";
+  const registrationIssue = (localRejectedReason || aiData?.rejectionReason) === "Policy failed";
+  const rejectionText = registrationIssue
+    ? "Check your vehicle registration and policy details, then try again."
+    : "We couldn’t verify this recording. Please record the damage again.";
   if (isRejected) {
     return (
       <div className="min-h-screen bg-gray-50 flex flex-col">
@@ -80,7 +91,7 @@ export default function ResultsScreen() {
           <div className="flex items-center gap-3">
             <ShieldAlert className="h-12 w-12" />
             <div>
-              <h1 className="text-2xl">Forensic Rejection</h1>
+              <h1 className="text-2xl">Evidence needs attention</h1>
               <p className="text-white/70 text-sm">ID: {claimId}</p>
             </div>
           </div>
@@ -134,40 +145,13 @@ export default function ResultsScreen() {
   }
 
   const totalCost = isRejected || isNoDamage ? 0 : aiData.estimatedCost;
-  const summary = aiData.summary;
-  const fraudScore = aiData.fraudScore;
-  const fraudAnalysis = aiData.fraudAnalysis;
   const costBreakdown = aiData.costBreakdown;
-  const damageContext = aiData.damageContext;
-
-  // Derive risk level and badge
-  const riskLevel = String(
-    fraudAnalysis?.riskLevel ||
-      (fraudScore <= 25 ? "low" : fraudScore <= 55 ? "medium" : "high"),
-  ).toLowerCase() as "low" | "medium" | "high";
-  const riskBadge = isReviewRequired
-    ? { label: "Review Required", className: "bg-orange-100 text-orange-700" }
-    : isNoDamage
-    ? { label: "No Damage Detected", className: "bg-blue-100 text-blue-700" }
-    : isRejected
-    ? { label: "Forensic Rejection", className: "bg-red-100 text-red-700" }
-    : {
-        low: { label: "Low Risk", className: "bg-white text-green-600" },
-        medium: { label: "Medium Risk", className: "bg-yellow-100 text-yellow-700" },
-        high: { label: "High Risk", className: "bg-red-100 text-red-700" },
-      }[riskLevel];
-
-  const headerGradient = isReviewRequired
-    ? "from-orange-500 to-amber-600"
-    : isNoDamage
-    ? "from-blue-500 to-blue-600"
-    : isRejected
-    ? "from-red-600 to-red-700"
-    : {
-        low: "from-green-500 to-green-600",
-        medium: "from-yellow-500 to-orange-500",
-        high: "from-red-500 to-red-600",
-      }[riskLevel];
+  const vehicleDetails = aiData.vehicleDetails;
+  const registeredModel = vehicleDetails?.model || vehicleDetails?.maker_model;
+  const summary = isNoDamage
+    ? "No repairable damage was visible in the recording."
+    : "Review the damage found in your recording.";
+  const headerGradient = isReviewRequired ? "from-orange-500 to-amber-600" : "from-blue-600 to-blue-700";
 
   return (
     <div className="min-h-screen bg-gray-50 pb-24">
@@ -175,14 +159,14 @@ export default function ResultsScreen() {
         className={`bg-gradient-to-r ${headerGradient} text-white p-6 rounded-b-3xl`}
       >
         <div className="flex items-center gap-3 mb-4">
-          {isRejected || isReviewRequired || riskLevel === "high" ? (
+          {isReviewRequired ? (
             <ShieldAlert className="h-12 w-12" />
           ) : (
             <CheckCircle className="h-12 w-12" />
           )}
           <div>
             <h1 className="text-2xl">
-              {isRejected ? "Forensic Rejection" : isNoDamage ? "No Damage Detected" : isReviewRequired ? "Review Required" : "Damage Detected"}
+              {isNoDamage ? "No damage found" : isReviewRequired ? "Review required" : "Damage assessment"}
             </h1>
             <p className="text-white/70 text-sm">ID: {claimId}</p>
           </div>
@@ -192,45 +176,35 @@ export default function ResultsScreen() {
           <CardContent className="p-4">
             <div className="flex justify-between items-center">
               <div>
-                <p className="text-white/70 text-sm">Estimated Settlement</p>
+                <p className="text-white/70 text-sm">Estimated repair cost</p>
                 <p className="text-3xl">₹{totalCost.toLocaleString()}</p>
               </div>
-              <Badge className={riskBadge.className}>{riskBadge.label}</Badge>
+              {isReviewRequired && <Badge className="bg-orange-100 text-orange-700">Review required</Badge>}
             </div>
           </CardContent>
         </Card>
       </div>
 
       <div className="p-4 space-y-4">
-        {screenReplayFlag && (
-          <Card className="border-orange-300 bg-orange-50">
+        {aiData.testMode && (
+          <Card className="border-amber-400 bg-amber-50">
             <CardContent className="p-4">
               <div className="flex items-start gap-3">
-                <ShieldAlert className="h-5 w-5 text-orange-600 mt-0.5 shrink-0" />
-                <div>
-                  <h3 className="font-semibold text-orange-900">Possible screen replay detected</h3>
-                  <p className="text-sm text-orange-800 mt-1">
-                    The VLM found signs that this evidence may have been filmed from another display. This claim needs manual review.
-                  </p>
-                  {aiData.screenRecordingCheck?.evidence?.length ? (
-                    <ul className="text-xs text-orange-800 mt-2 space-y-1">
-                      {aiData.screenRecordingCheck.evidence.map((item, index) => (
-                        <li key={index}>• {item}</li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </div>
+                <ShieldAlert className="h-5 w-5 text-amber-700 mt-0.5 shrink-0" />
+                <p className="text-sm font-medium text-amber-900">
+                  TEST MODE: Evidence checks were skipped. This result is for development testing.
+                </p>
               </div>
             </CardContent>
           </Card>
         )}
-
-        {/* 5-Stage Security Pipeline System Card */}
-        <FiveStageSecurityCard
-          securityDetails={aiData.fiveStageSecurity}
-          auditReceipt={aiData.cryptographicLedgerReceipt}
-          defaultExpanded={false}
-        />
+        {isReviewRequired && (
+          <Card className="border-orange-200 bg-orange-50">
+            <CardContent className="p-4 text-sm text-orange-900">
+              Your recording needs a manual review before you can choose a settlement option.
+            </CardContent>
+          </Card>
+        )}
 
         {/* Damage Assessment */}
         <Card>
@@ -248,41 +222,45 @@ export default function ResultsScreen() {
           </CardContent>
         </Card>
 
+        {vehicleDetails && (
+          <Card>
+            <CardContent className="p-4">
+              <h3 className="mb-1">Vehicle details</h3>
+              <p className="text-sm text-gray-600">
+                {vehicleLookupMessages[vehicleDetails.lookup_status]}
+              </p>
+              {vehicleDetails.needs_review && (
+                <p className="mt-2 text-sm text-amber-800">
+                  Please confirm the vehicle details. This estimate uses general repair prices.
+                </p>
+              )}
+              <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+                {[
+                  ["Registration", vehicleDetails.registration],
+                  ["Manufacturer", vehicleDetails.maker],
+                  ["Registered model", registeredModel],
+                  ["Claim model", !registeredModel || vehicleDetails.needs_review ? vehicleDetails.claim_model : undefined],
+                  ["Fuel", vehicleDetails.fuel_type],
+                  ["Body type", vehicleDetails.body_type],
+                  ["Vehicle class", vehicleDetails.vehicle_class],
+                  ["Build date", vehicleDetails.manufacturing_month_year],
+                  ["RC status", vehicleDetails.rc_status],
+                ].filter(([, value]) => value).map(([label, value]) => (
+                  <div key={label} className="min-w-0">
+                    <dt className="text-xs text-gray-500">{label}</dt>
+                    <dd className="break-words font-medium text-gray-900">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </CardContent>
+          </Card>
+        )}
+
         {/* Cost Breakdown — all values from cost estimator */}
         {costBreakdown && (
           <Card>
             <CardContent className="p-4">
               <h3 className="mb-3">Cost Breakdown</h3>
-              {damageContext && (
-                <div className="rounded-lg bg-blue-50/80 border border-blue-100 p-3 mb-3">
-                  <div className="grid grid-cols-3 gap-2 text-center">
-                    <div>
-                      <p className="text-[10px] uppercase text-gray-500 font-semibold">Area</p>
-                      <p className="text-xs font-medium capitalize text-gray-800">
-                        {damageContext.location.replace("-", " ")}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] uppercase text-gray-500 font-semibold">Parts</p>
-                      <p className="text-xs font-medium text-gray-800">{damageContext.partsCount}</p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] uppercase text-gray-500 font-semibold">Extent</p>
-                      <p className="text-xs font-medium capitalize text-gray-800">
-                        {damageContext.extent.replace("-", " ")}
-                      </p>
-                    </div>
-                  </div>
-                  {(damageContext.damageTypes?.length || damageContext.reportedDamageType) && (
-                    <div className="pt-2 mt-2 border-t border-blue-200/60 flex items-center justify-between text-xs">
-                      <span className="text-[11px] text-gray-600 font-medium">Reported Types:</span>
-                      <span className="text-[11px] font-semibold text-blue-800 capitalize">
-                        {damageContext.damageTypes?.join(", ") || damageContext.reportedDamageType}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
               <div className="space-y-2 text-sm">
                 {/* Per-item breakdown */}
                 {costBreakdown.items.map((item, idx) => (
@@ -312,7 +290,7 @@ export default function ResultsScreen() {
                   <span>₹{costBreakdown.gst.toLocaleString()}</span>
                 </div>
                 <div className="border-t pt-2 flex justify-between font-medium">
-                  <span>Total Estimate</span>
+                  <span>Total</span>
                   <span className="text-blue-600">
                     ₹{costBreakdown.totalCost.toLocaleString()}
                   </span>
@@ -322,30 +300,6 @@ export default function ResultsScreen() {
           </Card>
         )}
 
-        {/* Next Steps */}
-        <Card className="bg-blue-50 border-blue-200">
-          <CardContent className="p-4">
-            <h3 className="mb-2 flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-blue-600" />
-              Next Steps
-            </h3>
-            <ul className="text-sm space-y-1 text-gray-700">
-              <li>✓ AI damage analysis complete</li>
-              <li>✓ Fraud risk assessed ({screenReplayFlag ? "manual review" : `${riskLevel} risk`})</li>
-              {isReviewRequired ? (
-                <li>• Wait for evidence authenticity review</li>
-              ) : (
-                <>
-                  <li>• Choose a preferred settlement option</li>
-                  <li>• Selection is saved locally for follow-up</li>
-                </>
-              )}
-            </ul>
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="p-4 bg-white border-t sticky bottom-0 z-10">
         <div className="flex gap-3">
           <Button
             variant="outline"
@@ -355,7 +309,7 @@ export default function ResultsScreen() {
             <Home className="mr-2 h-4 w-4" />
             Home
           </Button>
-          {!isReviewRequired && !isRejected && !isNoDamage && (
+          {!aiData.testMode && !isReviewRequired && !isRejected && !isNoDamage && (
             <Button
               className="flex-1"
               onClick={() => navigate(`/app/settlement/${claimId}`)}

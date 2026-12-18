@@ -334,12 +334,12 @@ export default function VideoRecording() {
             {networkStatus.isServerReachable ? (
               <>
                 <Wifi className="h-3 w-3 mr-1" />
-                AI Server Online
+                Uploads available
               </>
             ) : (
               <>
                 <WifiOff className="h-3 w-3 mr-1" />
-                AI Server Offline
+                Uploads unavailable
               </>
             )}
           </Badge>
@@ -390,7 +390,6 @@ export default function VideoRecording() {
                 • Pan camera slowly across all exterior damage
               </p>
               <p className="text-xs text-gray-300">
-                • Video will be analyzed by AI Vision Server
               </p>
               {!networkStatus.isOnline && (
                 <div className="flex items-center gap-2 pt-1.5 border-t border-white/10 mt-1">

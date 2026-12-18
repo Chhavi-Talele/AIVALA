@@ -105,7 +105,7 @@ export const fraudPatterns: FraudPattern[] = [
   { type: "Generative Tampering / Inpainting", count: 32, percentage: 25 },
   { type: "Duplicate / Re-submission", count: 24, percentage: 19 },
   { type: "EXIF / Metadata Tampering", count: 15, percentage: 12 },
-  { type: "Face / Liveness Anomaly", count: 8, percentage: 6 },
+  { type: "Visual Tampering Anomaly", count: 8, percentage: 6 },
 ];
 
 // Demo claims for claims management and dashboard

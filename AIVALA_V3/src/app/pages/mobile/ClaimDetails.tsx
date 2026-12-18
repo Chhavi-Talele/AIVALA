@@ -5,7 +5,6 @@ import { Input } from "@/app/components/ui/input";
 import { Label } from "@/app/components/ui/label";
 import { Textarea } from "@/app/components/ui/textarea";
 import { Card, CardContent } from "@/app/components/ui/card";
-import { Badge } from "@/app/components/ui/badge";
 import {
   ArrowLeft,
   Calendar,
@@ -14,58 +13,24 @@ import {
   CheckCircle2,
   Loader2,
   MapPin,
-  ShieldAlert,
-  Sparkles,
   User,
-  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { offlineStorage } from "@/app/utils/offlineStorage";
 import { accountStorageKey, readAccountJson, writeAccountJson } from "@/app/utils/accountStorage";
+import {
+  CAR_MODEL_PRICE_AS_OF,
+  CAR_MODEL_PRICE_CITY,
+  CAR_MODELS,
+} from "@/app/data/carModels";
 
-export interface DamageCategoryOption {
-  value: string;
-  label: string;
-  shortDesc: string;
-  icon: string;
-}
-
-const damageCategories: DamageCategoryOption[] = [
-  { value: "dent", label: "Dent", shortDesc: "Panel dent / depression", icon: "🔨" },
-  { value: "scratch", label: "Scratch", shortDesc: "Surface scratch / scrape", icon: "⚡" },
-  { value: "paint trace", label: "Paint trace", shortDesc: "Paint scuff / rub mark", icon: "🎨" },
-  { value: "head light damage", label: "Headlight", shortDesc: "Front headlight lamp/lens", icon: "💡" },
-  { value: "taillight damage", label: "Taillight", shortDesc: "Rear taillight lamp/lens", icon: "🚨" },
-  { value: "sidemirror damage", label: "Side mirror", shortDesc: "Side view mirror unit", icon: "🪞" },
-  { value: "signlight damage", label: "Signal light", shortDesc: "Indicator / fog light", icon: "✨" },
-  { value: "window damage", label: "Window glass", shortDesc: "Side door window pane", icon: "🪟" },
-  { value: "windshield damage", label: "Windshield", shortDesc: "Front / rear windshield", icon: "🛡️" },
-];
-
-const damageLocations = [
-  { value: "front", label: "Front" },
-  { value: "rear", label: "Rear" },
-  { value: "left-side", label: "Left side" },
-  { value: "right-side", label: "Right side" },
-  { value: "roof", label: "Roof" },
-  { value: "underbody", label: "Underbody" },
-  { value: "multiple", label: "Multiple areas" },
-];
-
-const damageExtents = [
-  { value: "localized", label: "Localized — one small area" },
-  { value: "multi-panel", label: "Multi-panel — spread across parts" },
-  { value: "frame-level", label: "Frame-level — structural impact" },
-];
-
-/**
- * ClaimDetails / Incident Details Screen
- * Allows claimant to review vehicle info and select multiple damage types (e.g. Scratch AND Dent)
- * before triggering AI Vision & 5-Stage Security Analysis.
- */
 export default function ClaimDetails() {
   const navigate = useNavigate();
   const [isStartingAnalysis, setIsStartingAnalysis] = useState(false);
+  const [isVehiclePickerOpen, setIsVehiclePickerOpen] = useState(false);
+  const [vehicleQuery, setVehicleQuery] = useState("");
+  const vehiclePickerRef = useRef<HTMLDivElement>(null);
+  const vehicleInputRef = useRef<HTMLInputElement>(null);
   const now = new Date();
   const defaultDateTime = new Date(now.getTime() - now.getTimezoneOffset() * 60000)
     .toISOString()
@@ -74,6 +39,9 @@ export default function ClaimDetails() {
   const [formData, setFormData] = useState({
     policyholderName: "",
     vehicle: "",
+    vehicleModelId: "",
+    vehicleModelYear: "",
+    vehicleVariant: "",
     damageTypes: [] as string[],
     damageLocation: "",
     damagedPartsCount: 1,
@@ -114,6 +82,13 @@ export default function ClaimDetails() {
           prev.vehicle ||
           "MH12AB1234",
         ),
+        vehicleModelId: String(
+          data.vehicleModelId ||
+          CAR_MODELS.find((model) => `${model.brand} ${model.model}` === data.vehicleModel)?.id ||
+          prev.vehicleModelId,
+        ),
+        vehicleModelYear: String(data.vehicleModelYear || prev.vehicleModelYear || ""),
+        vehicleVariant: String(data.vehicleVariant || prev.vehicleVariant || ""),
         damageTypes: Array.isArray((draft as any)?.damageTypes)
           ? (draft as any).damageTypes
           : Array.isArray(data.damageTypes) ? data.damageTypes : [],
@@ -129,6 +104,30 @@ export default function ClaimDetails() {
     return () => { cancelled = true; };
   }, [draftIdKey]);
 
+  const selectedCarModel = CAR_MODELS.find((model) => model.id === formData.vehicleModelId);
+  const modelTerms = vehicleQuery.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const matchingCarModels = CAR_MODELS.filter(({ brand, model }) =>
+    modelTerms.every((term) => `${brand} ${model}`.toLowerCase().includes(term)),
+  );
+
+  useEffect(() => {
+    if (!isVehiclePickerOpen) return;
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      if (event.target instanceof Node && !vehiclePickerRef.current?.contains(event.target)) {
+        setIsVehiclePickerOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePress);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePress);
+  }, [isVehiclePickerOpen]);
+
+  const selectCarModel = (modelId: string) => {
+    setFormData((previous) => ({ ...previous, vehicleModelId: modelId }));
+    setVehicleQuery("");
+    setIsVehiclePickerOpen(false);
+    vehicleInputRef.current?.blur();
+  };
+
   useEffect(() => {
     if (!hydrated.current) return;
     const draftId = localStorage.getItem(draftIdKey);
@@ -136,6 +135,13 @@ export default function ClaimDetails() {
     void offlineStorage.updateClaim(draftId, {
       policyholderName: formData.policyholderName,
       vehicle: formData.vehicle,
+      vehicleModelId: formData.vehicleModelId,
+      vehicleModel: selectedCarModel ? `${selectedCarModel.brand} ${selectedCarModel.model}` : "",
+      vehicleModelYear: formData.vehicleModelYear,
+      vehicleVariant: formData.vehicleVariant,
+      vehicleOnRoadPrice: selectedCarModel?.mumbaiOnRoadPrice ?? null,
+      vehiclePriceCity: CAR_MODEL_PRICE_CITY,
+      vehiclePriceAsOf: CAR_MODEL_PRICE_AS_OF,
       damageTypes: formData.damageTypes,
       damageContext: {
         location: formData.damageLocation,
@@ -149,6 +155,13 @@ export default function ClaimDetails() {
       claimData: {
         policyholderName: formData.policyholderName,
         vehicleInfo: formData.vehicle,
+        vehicleModelId: formData.vehicleModelId,
+        vehicleModel: selectedCarModel ? `${selectedCarModel.brand} ${selectedCarModel.model}` : "",
+        vehicleModelYear: formData.vehicleModelYear,
+        vehicleVariant: formData.vehicleVariant,
+        vehicleOnRoadPrice: selectedCarModel?.mumbaiOnRoadPrice ?? null,
+        vehiclePriceCity: CAR_MODEL_PRICE_CITY,
+        vehiclePriceAsOf: CAR_MODEL_PRICE_AS_OF,
         damageTypes: formData.damageTypes,
         damageContext: {
           location: formData.damageLocation,
@@ -162,76 +175,16 @@ export default function ClaimDetails() {
     });
   }, [formData, draftIdKey]);
 
-  /**
-   * Toggle a damage category in the multi-select list.
-   * Ensures at least one type remains or permits toggling with active validation feedback.
-   */
-  const toggleDamageType = (value: string) => {
-    setFormData((prev) => {
-      const isSelected = prev.damageTypes.includes(value);
-      const nextDamageTypes = isSelected
-        ? prev.damageTypes.filter((t) => t !== value)
-        : [...prev.damageTypes, value];
-
-      // Auto-update damaged parts count suggestion if default
-      const suggestedParts = Math.max(1, nextDamageTypes.length);
-      return {
-        ...prev,
-        damageTypes: nextDamageTypes,
-        damagedPartsCount:
-          prev.damagedPartsCount === prev.damageTypes.length
-            ? suggestedParts
-            : prev.damagedPartsCount,
-      };
-    });
-  };
-
-  /**
-   * Remove a specific damage type pill
-   */
-  const removeDamageType = (value: string) => {
-    setFormData((prev) => ({
-      ...prev,
-      damageTypes: prev.damageTypes.filter((t) => t !== value),
-    }));
-  };
-
-  /**
-   * Select all standard exterior damage types
-   */
-  const selectAllDamageTypes = () => {
-    setFormData((prev) => ({
-      ...prev,
-      damageTypes: damageCategories.map((c) => c.value),
-    }));
-  };
-
-  /**
-   * Reset to single primary damage type
-   */
-  const resetDamageTypes = () => {
-    setFormData((prev) => ({
-      ...prev,
-      damageTypes: ["dent"],
-    }));
-  };
-
   const handleSubmitAnalysis = async () => {
     if (isStartingAnalysis) return;
 
-    if (formData.damageTypes.length === 0) {
-      toast.error("Please select at least one damage type (e.g. Dent or Scratch).");
+    if (!formData.vehicle.trim() || !formData.date || !formData.location.trim()) {
+      toast.error("Enter the vehicle registration, incident date and incident location.");
       return;
     }
-
-    if (
-      !formData.vehicle.trim() ||
-      !formData.date ||
-      !formData.location.trim() ||
-      !formData.damageLocation ||
-      formData.damagedPartsCount < 1
-    ) {
-      toast.error("Please complete all required claim details.");
+    const vehicleModelYear = Number(formData.vehicleModelYear);
+    if (formData.vehicleModelYear && (!Number.isInteger(vehicleModelYear) || vehicleModelYear < 1980 || vehicleModelYear > now.getFullYear())) {
+      toast.error(`Enter a valid vehicle model year from 1980 to ${now.getFullYear()}.`);
       return;
     }
     if (new Date(formData.date).getTime() > Date.now()) {
@@ -263,6 +216,7 @@ export default function ClaimDetails() {
         localStorage.getItem(accountStorageKey("claimCapture")) ||
         "";
 
+      const vehicleModel = selectedCarModel ? `${selectedCarModel.brand} ${selectedCarModel.model}` : "";
       const formattedDamageType = formData.damageTypes.join(", ");
       const damageContext = {
         location: formData.damageLocation,
@@ -278,6 +232,13 @@ export default function ClaimDetails() {
         status: "pending_upload",
         policyholderName: formData.policyholderName,
         vehicle: formData.vehicle,
+        vehicleModelId: selectedCarModel?.id || "",
+        vehicleModel,
+        vehicleModelYear: formData.vehicleModelYear,
+        vehicleVariant: formData.vehicleVariant,
+        vehicleOnRoadPrice: selectedCarModel?.mumbaiOnRoadPrice ?? null,
+        vehiclePriceCity: CAR_MODEL_PRICE_CITY,
+        vehiclePriceAsOf: CAR_MODEL_PRICE_AS_OF,
         damageType: formattedDamageType,
         damageTypes: formData.damageTypes,
         damageContext,
@@ -297,6 +258,13 @@ export default function ClaimDetails() {
           description: formData.description,
           location: formData.location,
           vehicleInfo: formData.vehicle,
+          vehicleModelId: selectedCarModel?.id || "",
+          vehicleModel,
+          vehicleModelYear: formData.vehicleModelYear,
+          vehicleVariant: formData.vehicleVariant,
+          vehicleOnRoadPrice: selectedCarModel?.mumbaiOnRoadPrice ?? null,
+          vehiclePriceCity: CAR_MODEL_PRICE_CITY,
+          vehiclePriceAsOf: CAR_MODEL_PRICE_AS_OF,
           damageType: formattedDamageType,
           damageTypes: formData.damageTypes,
           damageContext,
@@ -345,11 +313,11 @@ export default function ClaimDetails() {
         return;
       }
 
-      toast.success("Incident details saved. Starting AI analysis.");
+      toast.success("Claim details saved.");
       navigate(`/app/processing/${claimId}`);
     } catch (error) {
       console.error("Unable to start claim analysis:", error);
-      toast.error("Unable to start AI analysis. Your evidence is still saved; please try again.");
+      toast.error("We couldn’t submit the claim. Your recording is saved for retry.");
     } finally {
       setIsStartingAnalysis(false);
     }
@@ -369,7 +337,7 @@ export default function ClaimDetails() {
         </Button>
         <div className="min-w-0">
           <h1 className="text-lg font-semibold text-gray-900">Incident Details</h1>
-          <p className="text-xs text-gray-500">Evidence recorded · Provide incident & damage types</p>
+          <p className="text-xs text-gray-500">Add the details of your incident.</p>
         </div>
       </div>
 
@@ -443,222 +411,108 @@ export default function ClaimDetails() {
                 />
               </div>
             </div>
+
+            <details className="border-t border-gray-100 pt-3">
+              <summary className="cursor-pointer text-sm font-medium text-gray-700">Add vehicle details (optional)</summary>
+              <div className="mt-3 space-y-1.5">
+                <Label htmlFor="vehicle-model" className="flex items-center gap-1.5 text-xs font-semibold text-gray-700">
+                  <Car className="h-4 w-4 text-blue-600" />
+                  Car Make &amp; Model
+                </Label>
+                <div ref={vehiclePickerRef}>
+                  <input
+                    ref={vehicleInputRef}
+                    id="vehicle-model"
+                    type="search"
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    placeholder="Enter car make or model"
+                    aria-controls={isVehiclePickerOpen ? "vehicle-model-matches" : undefined}
+                    className="h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-base focus-visible:outline-2 focus-visible:outline-blue-600"
+                    value={selectedCarModel ? `${selectedCarModel.brand} ${selectedCarModel.model}` : vehicleQuery}
+                    onFocus={(event) => {
+                      setIsVehiclePickerOpen(true);
+                      if (selectedCarModel) event.currentTarget.select();
+                    }}
+                    onClick={() => setIsVehiclePickerOpen(true)}
+                    onChange={(event) => {
+                      setVehicleQuery(event.currentTarget.value);
+                      setFormData((previous) => previous.vehicleModelId ? { ...previous, vehicleModelId: "" } : previous);
+                      setIsVehiclePickerOpen(true);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") setIsVehiclePickerOpen(false);
+                      if (event.key === "Enter" && isVehiclePickerOpen && !event.nativeEvent.isComposing && vehicleQuery.trim() && matchingCarModels[0]) {
+                        event.preventDefault();
+                        selectCarModel(matchingCarModels[0].id);
+                      }
+                    }}
+                  />
+                  {isVehiclePickerOpen && (
+                    <ul id="vehicle-model-matches" aria-label="Matching car models" className="mt-1 max-h-48 touch-pan-y overflow-y-auto overscroll-contain rounded-md border bg-white">
+                      {matchingCarModels.length === 0 && (
+                        <li className="px-3 py-3 text-sm text-gray-500">No matching car models.</li>
+                      )}
+                      {matchingCarModels.map((model) => (
+                        <li key={model.id}>
+                          <button
+                            type="button"
+                            className="flex min-h-11 w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-gray-100 focus-visible:bg-gray-100"
+                            onClick={() => selectCarModel(model.id)}
+                          >
+                            {model.brand} {model.model}
+                            {model.id === formData.vehicleModelId && <Check aria-hidden="true" className="h-4 w-4 shrink-0" />}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="space-y-1">
+                    <Label htmlFor="vehicle-model-year" className="text-[11px] font-semibold text-gray-700">
+                      Model year (optional)
+                    </Label>
+                    <Input
+                      id="vehicle-model-year"
+                      type="number"
+                      inputMode="numeric"
+                      min="1980"
+                      max={now.getFullYear()}
+                      placeholder="e.g. 2023"
+                      value={formData.vehicleModelYear}
+                      className="h-9 bg-white text-xs"
+                      onChange={(event) => setFormData({ ...formData, vehicleModelYear: event.target.value })}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="vehicle-variant" className="text-[11px] font-semibold text-gray-700">
+                      Trim / variant (optional)
+                    </Label>
+                    <Input
+                      id="vehicle-variant"
+                      placeholder="e.g. SX(O), VXi"
+                      value={formData.vehicleVariant}
+                      className="h-9 bg-white text-xs"
+                      onChange={(event) => setFormData({ ...formData, vehicleVariant: event.target.value })}
+                    />
+                  </div>
+                </div>
+              </div>
+            </details>
           </CardContent>
         </Card>
 
-        {/* Damage Types Multi-Selection Card */}
-        <Card className="border-blue-200/90 shadow-sm bg-white overflow-hidden">
-          <CardContent className="p-4 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="bg-blue-100 p-1.5 rounded-md">
-                  <ShieldAlert className="h-4 w-4 text-blue-700" />
-                </div>
-                <div>
-                  <h2 className="font-semibold text-sm text-gray-900">Types of Damage</h2>
-                  <p className="text-[11px] text-gray-500">Select all that apply (e.g. Scratch & Dent)</p>
-                </div>
-              </div>
-              <Badge
-                variant={formData.damageTypes.length > 0 ? "default" : "destructive"}
-                className={`text-xs px-2 py-0.5 font-medium ${formData.damageTypes.length > 0
-                    ? "bg-blue-600 text-white"
-                    : "bg-amber-100 text-amber-800 border-amber-300"
-                  }`}
-              >
-                {formData.damageTypes.length === 0
-                  ? "None selected"
-                  : `${formData.damageTypes.length} selected`}
-              </Badge>
-            </div>
-
-            {/* Quick Actions Header Bar */}
-            <div className="flex items-center justify-between text-xs text-gray-500 pt-1 pb-0.5 border-t border-gray-100">
-              <span className="text-[11px] font-medium text-gray-600">Damage categories:</span>
-              <div className="flex items-center gap-2">
-                {formData.damageTypes.length < damageCategories.length ? (
-                  <button
-                    type="button"
-                    onClick={selectAllDamageTypes}
-                    className="text-[11px] text-blue-600 hover:text-blue-800 font-medium hover:underline cursor-pointer"
-                  >
-                    Select all
-                  </button>
-                ) : null}
-                {formData.damageTypes.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={resetDamageTypes}
-                    className="text-[11px] text-gray-500 hover:text-gray-700 hover:underline cursor-pointer"
-                  >
-                    Reset
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Interactive Multi-Select Chip Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {damageCategories.map((category) => {
-                const isSelected = formData.damageTypes.includes(category.value);
-                return (
-                  <button
-                    key={category.value}
-                    type="button"
-                    onClick={() => toggleDamageType(category.value)}
-                    aria-pressed={isSelected}
-                    className={`relative p-2.5 rounded-lg text-left transition-all duration-150 flex flex-col justify-between border cursor-pointer select-none group ${isSelected
-                        ? "bg-blue-50/90 border-blue-500 ring-2 ring-blue-500/20 shadow-xs"
-                        : "bg-gray-50/60 dark:bg-gray-800/80 border-gray-200/80 dark:border-gray-600 hover:bg-gray-100/70 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-100"
-                      }`}
-                  >
-                    <div className="flex items-center justify-between mb-1 w-full">
-                      <span className="text-base" role="img" aria-label={category.label}>
-                        {category.icon}
-                      </span>
-                      <div
-                        className={`w-4 h-4 rounded-full flex items-center justify-center transition-colors ${isSelected
-                            ? "bg-blue-600 text-white"
-                            : "border border-gray-300 dark:border-gray-500 group-hover:border-gray-400 bg-white dark:bg-gray-700"
-                          }`}
-                      >
-                        {isSelected && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-                      </div>
-                    </div>
-                    <div>
-                      <p
-                        className={`text-xs font-semibold leading-tight ${isSelected ? "text-blue-900 dark:text-blue-200 font-bold" : "text-gray-800 dark:text-gray-100"
-                          }`}
-                      >
-                        {category.label}
-                      </p>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-300 leading-tight mt-0.5 line-clamp-1">
-                        {category.shortDesc}
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Selected damage badges summary list */}
-            {formData.damageTypes.length > 0 ? (
-              <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200/80 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-gray-600">
-                  <span className="font-semibold text-gray-700 flex items-center gap-1">
-                    <Sparkles className="h-3 w-3 text-blue-600" />
-                    Selected for AI Analysis:
-                  </span>
-                  <span className="text-gray-500">{formData.damageTypes.length} type(s)</span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {formData.damageTypes.map((typeVal) => {
-                    const cat = damageCategories.find((c) => c.value === typeVal);
-                    const label = cat ? `${cat.icon} ${cat.label}` : typeVal;
-                    return (
-                      <span
-                        key={typeVal}
-                        className="inline-flex items-center gap-1 bg-white border border-blue-200 text-blue-900 text-xs font-medium px-2 py-0.5 rounded-full shadow-2xs"
-                      >
-                        {label}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            removeDamageType(typeVal);
-                          }}
-                          className="text-gray-400 hover:text-red-600 hover:bg-gray-100 rounded-full p-0.5 cursor-pointer"
-                          aria-label={`Remove ${label}`}
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-center gap-2">
-                <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600" />
-                <span>Please select at least one damage type to proceed with AI analysis.</span>
-              </div>
-            )}
-
-            {/* Parts Count and Extent Fields */}
-            <div className="grid grid-cols-[1fr_6.5rem] gap-3 pt-1">
-              <div className="space-y-1.5">
-                <Label htmlFor="damage-location" className="text-xs font-semibold text-gray-700">
-                  Damage Location
-                </Label>
-                <select
-                  id="damage-location"
-                  className="w-full h-10 px-3 border border-gray-300 rounded-md text-xs bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  value={formData.damageLocation}
-                  onChange={(event) =>
-                    setFormData({ ...formData, damageLocation: event.target.value })
-                  }
-                >
-                  <option value="" disabled>
-                    Select a location
-                  </option>
-                  {damageLocations.map((location) => (
-                    <option key={location.value} value={location.value}>
-                      {location.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="parts-count" className="text-xs font-semibold text-gray-700">
-                  Parts Count
-                </Label>
-                <Input
-                  id="parts-count"
-                  type="number"
-                  min={1}
-                  max={12}
-                  inputMode="numeric"
-                  value={formData.damagedPartsCount}
-                  className="h-10 bg-white text-xs text-center"
-                  onChange={(event) =>
-                    setFormData({
-                      ...formData,
-                      damagedPartsCount: Number(event.target.value),
-                    })
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="damage-extent" className="text-xs font-semibold text-gray-700">
-                Extent of Impact
-              </Label>
-              <select
-                id="damage-extent"
-                className="w-full h-10 px-3 border border-gray-300 rounded-md text-xs bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                value={formData.damageExtent}
-                onChange={(event) =>
-                  setFormData({ ...formData, damageExtent: event.target.value })
-                }
-              >
-                {damageExtents.map((extent) => (
-                  <option key={extent.value} value={extent.value}>
-                    {extent.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
+        <Card>
+          <CardContent className="p-4">
             <div className="space-y-1.5">
               <Label htmlFor="description" className="text-xs font-semibold text-gray-700">
-                Claimant Notes (Optional)
+                Incident notes (optional)
               </Label>
               <Textarea
                 id="description"
                 rows={2}
-                placeholder="E.g., side collision scrape along front fender and scratch on passenger door"
+                placeholder="Anything about the incident or damage we should know?"
                 value={formData.description}
                 className="text-xs bg-white resize-none"
                 onChange={(event) =>
@@ -676,7 +530,7 @@ export default function ClaimDetails() {
           type="button"
           className="w-full bg-blue-600 hover:bg-blue-700 h-12 font-semibold text-sm shadow-md cursor-pointer disabled:opacity-50"
           onClick={handleSubmitAnalysis}
-          disabled={isStartingAnalysis || formData.damageTypes.length === 0}
+          disabled={isStartingAnalysis}
         >
           {isStartingAnalysis ? (
             <>
@@ -686,8 +540,7 @@ export default function ClaimDetails() {
           ) : (
             <>
               <CheckCircle2 className="mr-2 h-4 w-4" />
-              Start AI Analysis ({formData.damageTypes.length} damage{" "}
-              {formData.damageTypes.length === 1 ? "type" : "types"})
+              Submit claim
             </>
           )}
         </Button>

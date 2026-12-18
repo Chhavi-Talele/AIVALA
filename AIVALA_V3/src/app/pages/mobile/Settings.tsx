@@ -12,11 +12,21 @@ import { toast } from "sonner";
 import { getHFSpaceURL, setHFSpaceURL } from "@/app/utils/huggingFaceService";
 import { useTheme } from "next-themes";
 import { accountStorageKey } from "@/app/utils/accountStorage";
+import {
+  DEVELOPMENT_FORENSICS_AVAILABLE,
+  clearDevelopmentForensics,
+  developmentForensicsSkipped,
+  skipDevelopmentForensics,
+} from "@/app/utils/securityBackendService";
 
 export default function Settings() {
   const navigate = useNavigate();
   const [storageInfo, setStorageInfo] = useState(offlineStorage.getStorageInfo());
   const [endpointDraft, setEndpointDraft] = useState(getHFSpaceURL());
+  const [checksSkipped, setChecksSkipped] = useState(developmentForensicsSkipped);
+  const [showDevelopmentCode, setShowDevelopmentCode] = useState(false);
+  const [developmentCodeDraft, setDevelopmentCodeDraft] = useState("");
+  const [checkingDevelopmentCode, setCheckingDevelopmentCode] = useState(false);
   const { theme, setTheme } = useTheme();
 
   const handleClearOfflineData = () => {
@@ -130,6 +140,10 @@ export default function Settings() {
                 const response = await fetch(`${endpointDraft.replace(/\/+$/, "")}/`, { signal: controller.signal, headers: { "ngrok-skip-browser-warning": "true" } });
                 window.clearTimeout(timeout);
                 if (!response.ok) throw new Error("Gateway is not ready");
+                if (getHFSpaceURL() !== endpointDraft.trim().replace(/\/+$/, "")) {
+                  clearDevelopmentForensics();
+                  setChecksSkipped(false);
+                }
                 setHFSpaceURL(endpointDraft);
                 toast.success("Gateway endpoint saved.");
               } catch {
@@ -139,6 +153,69 @@ export default function Settings() {
             <p className="text-xs text-gray-500">
               The APK should use the configured AIVALA HTTPS gateway. Endpoint changes are intended for developer testing.
             </p>
+            {DEVELOPMENT_FORENSICS_AVAILABLE && (
+              <div className="space-y-3 border-t pt-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <Label htmlFor="development-forensic-checks">Forensic checks</Label>
+                    <p className="text-xs text-gray-500">
+                      {checksSkipped ? "Off for claims processed from this screen session." : "On for normal claim processing."}
+                      {" "}Automatic background uploads always use normal checks.
+                    </p>
+                  </div>
+                  <Switch
+                    id="development-forensic-checks"
+                    checked={!checksSkipped}
+                    disabled={checkingDevelopmentCode}
+                    onCheckedChange={(enabled) => {
+                      if (!enabled) {
+                        setShowDevelopmentCode(true);
+                        return;
+                      }
+                      clearDevelopmentForensics();
+                      setChecksSkipped(false);
+                      setShowDevelopmentCode(false);
+                    }}
+                  />
+                </div>
+                {showDevelopmentCode && (
+                  <div className="space-y-2">
+                    <Label htmlFor="development-forensics-code">Gateway development access code</Label>
+                    <input
+                      id="development-forensics-code"
+                      type="password"
+                      autoComplete="off"
+                      className="w-full rounded-md border px-3 py-2 text-base"
+                      value={developmentCodeDraft}
+                      onChange={(event) => setDevelopmentCodeDraft(event.target.value)}
+                    />
+                    <Button
+                      variant="outline"
+                      disabled={checkingDevelopmentCode || !developmentCodeDraft.trim()}
+                      onClick={async () => {
+                        setCheckingDevelopmentCode(true);
+                        try {
+                          await skipDevelopmentForensics(developmentCodeDraft.trim());
+                          setChecksSkipped(true);
+                          setShowDevelopmentCode(false);
+                          setDevelopmentCodeDraft("");
+                        } catch {
+                          toast.error("Could not enable test mode. Check the gateway access code.");
+                        } finally {
+                          setCheckingDevelopmentCode(false);
+                        }
+                      }}
+                    >
+                      Skip checks for this session
+                    </Button>
+                    <Button variant="ghost" disabled={checkingDevelopmentCode} onClick={() => {
+                      setShowDevelopmentCode(false);
+                      setDevelopmentCodeDraft("");
+                    }}>Cancel</Button>
+                  </div>
+                )}
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -167,6 +244,7 @@ export default function Settings() {
           variant="destructive"
           className="w-full"
           onClick={async () => {
+            clearDevelopmentForensics();
             syncManager.stopAutoSync();
             delete (window as any).currentClaimVideoFile;
             delete (window as any).currentClaimThumbnail;

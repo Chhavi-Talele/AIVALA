@@ -34,9 +34,11 @@ export interface SyncQueue {
 
 class OfflineStorageManager {
   private readonly DB_NAME = "aivala_offline_db";
-  private readonly DB_VERSION = 2;
+  private readonly DB_VERSION = 3;
   private readonly STORE_CLAIMS = "claims";
   private readonly STORE_QUEUE = "queue";
+  private readonly STORE_RECENT_CLAIMS = "recent_claims";
+  private readonly STORE_ANALYSES = "analyses";
   private readonly STORAGE_KEY_CLAIMS_FALLBACK = "aivala_offline_claims";
   private readonly STORAGE_KEY_QUEUE_FALLBACK = "aivala_sync_queue";
   private readonly MAX_STORAGE_SIZE = 500 * 1024 * 1024;
@@ -109,6 +111,12 @@ class OfflineStorageManager {
         }
         if (!db.objectStoreNames.contains(this.STORE_QUEUE)) {
           db.createObjectStore(this.STORE_QUEUE, { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains(this.STORE_RECENT_CLAIMS)) {
+          db.createObjectStore(this.STORE_RECENT_CLAIMS, { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains(this.STORE_ANALYSES)) {
+          db.createObjectStore(this.STORE_ANALYSES, { keyPath: "id" });
         }
       };
 
@@ -291,6 +299,14 @@ class OfflineStorageManager {
       } else {
         this.notifyChanged();
       }
+      const historyRecord = { ...normalized } as Record<string, unknown>;
+      delete historyRecord.videoBlob;
+      delete historyRecord.videoData;
+      try {
+        await this.upsertRecentClaim(historyRecord);
+      } catch (historyError) {
+        console.warn("Could not copy the saved claim to recent history:", historyError);
+      }
       return true;
     } catch (error) {
       console.error("Failed to persist offline claim:", error);
@@ -307,6 +323,101 @@ class OfflineStorageManager {
   async getAllClaimsAsync(): Promise<OfflineClaim[]> {
     await this.ready();
     return this.getAllClaims();
+  }
+
+  async upsertRecentClaim(claim: Record<string, unknown>): Promise<void> {
+    await this.ready();
+    const id = String(claim.id || "");
+    if (!id) return;
+    const db = await this.dbPromise;
+    if (!db) return;
+
+    const record = {
+      ...claim,
+      id,
+      ownerId: String(claim.ownerId || this.ownerId()),
+      savedAt: new Date().toISOString(),
+    };
+    const readTransaction = db.transaction(this.STORE_RECENT_CLAIMS, "readonly");
+    const existingRecords = await this.requestResult<Record<string, unknown>[]>(
+      readTransaction.objectStore(this.STORE_RECENT_CLAIMS).getAll(),
+    );
+    const ownerRecords = (existingRecords || [])
+      .filter((item) => String(item.ownerId || "local-development") === this.ownerId() && item.id !== id)
+      .concat(record)
+      .sort((a, b) => this.recordTime(b) - this.recordTime(a));
+    const keepIds = new Set(ownerRecords.slice(0, 20).map((item) => String(item.id)));
+
+    const writeTransaction = db.transaction(this.STORE_RECENT_CLAIMS, "readwrite");
+    const store = writeTransaction.objectStore(this.STORE_RECENT_CLAIMS);
+    store.put(record);
+    (existingRecords || []).forEach((item) => {
+      if (
+        String(item.ownerId || "local-development") === this.ownerId() &&
+        !keepIds.has(String(item.id))
+      ) {
+        store.delete(String(item.id));
+      }
+    });
+    await this.transactionComplete(writeTransaction);
+    this.notifyChanged();
+  }
+
+  async getRecentClaimsAsync(): Promise<Record<string, unknown>[]> {
+    await this.ready();
+    const db = await this.dbPromise;
+    if (!db) return [];
+    try {
+      const transaction = db.transaction(this.STORE_RECENT_CLAIMS, "readonly");
+      const records = await this.requestResult<Record<string, unknown>[]>(
+        transaction.objectStore(this.STORE_RECENT_CLAIMS).getAll(),
+      );
+      return (records || [])
+        .filter((item) => String(item.ownerId || "local-development") === this.ownerId())
+        .sort((a, b) => this.recordTime(b) - this.recordTime(a))
+        .slice(0, 20);
+    } catch (error) {
+      console.warn("Failed to load recent claims from IndexedDB:", error);
+      return [];
+    }
+  }
+
+  async saveAnalysis(claimId: string, data: unknown): Promise<void> {
+    await this.ready();
+    const db = await this.dbPromise;
+    if (!db) throw new Error("IndexedDB is unavailable");
+    const transaction = db.transaction(this.STORE_ANALYSES, "readwrite");
+    transaction.objectStore(this.STORE_ANALYSES).put({
+      id: claimId,
+      ownerId: this.ownerId(),
+      updatedAt: new Date().toISOString(),
+      data,
+    });
+    await this.transactionComplete(transaction);
+  }
+
+  async getAnalysisAsync(claimId: string): Promise<unknown | null> {
+    await this.ready();
+    const db = await this.dbPromise;
+    if (!db) return null;
+    try {
+      const transaction = db.transaction(this.STORE_ANALYSES, "readonly");
+      const record = await this.requestResult<any>(
+        transaction.objectStore(this.STORE_ANALYSES).get(claimId),
+      );
+      return record && String(record.ownerId || "local-development") === this.ownerId()
+        ? record.data ?? null
+        : null;
+    } catch (error) {
+      console.warn("Failed to load claim analysis from IndexedDB:", error);
+      return null;
+    }
+  }
+
+  private recordTime(record: Record<string, unknown>): number {
+    const value = record.lastModified || record.updatedAt || record.savedAt || record.submittedAt || record.createdAt;
+    const time = value ? new Date(String(value)).getTime() : 0;
+    return Number.isFinite(time) ? time : 0;
   }
 
   getClaim(id: string): OfflineClaim | null {
@@ -367,9 +478,10 @@ class OfflineStorageManager {
   }
 
   getSyncQueue(): SyncQueue {
+    const failedIds = new Set(this.queueCache.failedUploads);
     return {
       ...this.queueCache,
-      pendingUploads: [...this.queueCache.pendingUploads],
+      pendingUploads: this.queueCache.pendingUploads.filter((id) => !failedIds.has(id)),
       failedUploads: [...this.queueCache.failedUploads],
     };
   }
@@ -397,9 +509,9 @@ class OfflineStorageManager {
   }
 
   async markAsFailed(claimId: string): Promise<void> {
-    if (!this.queueCache.pendingUploads.includes(claimId)) {
-      this.queueCache.pendingUploads.push(claimId);
-    }
+    this.queueCache.pendingUploads = this.queueCache.pendingUploads.filter(
+      (id) => id !== claimId,
+    );
     if (!this.queueCache.failedUploads.includes(claimId)) {
       this.queueCache.failedUploads.push(claimId);
     }
@@ -487,11 +599,13 @@ class OfflineStorageManager {
     const db = await this.dbPromise;
     if (!db) return;
     const transaction = db.transaction(
-      [this.STORE_CLAIMS, this.STORE_QUEUE],
+      [this.STORE_CLAIMS, this.STORE_QUEUE, this.STORE_RECENT_CLAIMS, this.STORE_ANALYSES],
       "readwrite",
     );
     const claimStore = transaction.objectStore(this.STORE_CLAIMS);
     ids.forEach((id) => claimStore.delete(id));
+    ids.forEach((id) => transaction.objectStore(this.STORE_RECENT_CLAIMS).delete(id));
+    ids.forEach((id) => transaction.objectStore(this.STORE_ANALYSES).delete(id));
     transaction.objectStore(this.STORE_QUEUE).delete(`sync_queue_${this.ownerId()}`);
     await this.transactionComplete(transaction);
   }

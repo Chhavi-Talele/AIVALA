@@ -8,11 +8,11 @@ requirements:
 
   Tier 1  Forensic pipeline + test suite   — runs from this archive
   Tier 2  Evidence gateway (HTTP, :8010)   — runs, but see Tier 3
-  Tier 3  Damage inference + valuation     — needs model weights NOT in
-                                             this archive (multi-GB)
+  Tier 3  Damage inference + valuation     — needs the Qwen base-model cache
+                                             and configured local settings
 
 Exit code 0 means Tier 1 and Tier 2 are ready. Tier 3 gaps are reported but
-do not fail the check, because those weights are not distributable here.
+do not fail the check, because those model assets can be installed or cached separately.
 """
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 BACKEND = ROOT / "backend" / "backend"
-MODELS = BACKEND / "data" / "models"
 
 GREEN, RED, YELLOW, DIM, RESET = "\033[32m", "\033[31m", "\033[33m", "\033[2m", "\033[0m"
 if os.name == "nt" and not os.getenv("WT_SESSION"):
@@ -79,50 +78,18 @@ for module, package, required in CORE:
     if not found:
         (problems if required else warnings).append(f"pip install {package}")
 
-yunet = MODELS / "face_detection_yunet_2023mar.onnx"
-if yunet.exists() and yunet.stat().st_size > 100_000:
-    line(True, "YuNet face detector", f"{yunet.stat().st_size:,} bytes")
-else:
-    line(False, "YuNet face detector", f"missing: {yunet}")
-    problems.append(
-        "Download face_detection_yunet_2023mar.onnx into backend/backend/data/models/ "
-        "(see SETUP.md). Layer 4 is a mandatory gate and degrades badly without it."
-    )
-
-# Does the pipeline import, and does the face gate have a real detector?
+# Does the pipeline import and preserve the frame-count invariant?
 sys.path.insert(0, str(BACKEND))
 try:
     import fraud_pipeline  # noqa: E402
 
     line(True, "fraud_pipeline imports")
 
-    pipe = fraud_pipeline.AivalaFraudPipeline()
-    cap = pipe.face_detector_capability()
-    backends = [k for k in ("yunet", "ultraface", "mtcnn", "retinaface") if cap[k]]
-    if cap["dnn_available"]:
-        line(True, "Layer 4 face detector", "+".join(backends))
-    elif cap["any_available"]:
-        line(None, "Layer 4 face detector", "Haar cascade only — strict gate disabled")
-        warnings.append(
-            "No DNN face detector. Layer 4 will report "
-            "FORENSIC_ENGINE_FACE_DETECTOR_UNAVAILABLE (a retryable 503) instead of "
-            "rejecting faceless evidence, so that a missing model file is never "
-            "reported to a claimant as fraud."
-        )
-    else:
-        line(False, "Layer 4 face detector", "none available")
-        problems.append("No face detector at all is available; Layer 4 cannot function.")
-
     if fraud_pipeline.EVIDENCE_FRAME_COUNT != fraud_pipeline.FINGERPRINT_FRAME_COUNT:
         line(False, "Frame-count invariant", "audit and fingerprint disagree")
         problems.append("EVIDENCE_FRAME_COUNT must equal FINGERPRINT_FRAME_COUNT.")
     else:
         line(True, "Frame-count invariant", f"{fraud_pipeline.EVIDENCE_FRAME_COUNT} frames both sides")
-
-    if fraud_pipeline.FACE_GATE_ENFORCED:
-        line(True, "Face gate", "enforced — no face means rejection")
-    else:
-        line(None, "Face gate", "not enforced — no face abstains at Layer 4")
 
     if fraud_pipeline.DEV_TESTING_MODE:
         line(None, "DEV_TESTING_MODE", "ACTIVE — three Layer 3 tamper checks disabled")
@@ -177,17 +144,31 @@ for module, package, note in [
         warnings.append(f"{package} not installed ({note}).")
 
 # ── Tier 3 ───────────────────────────────────────────────────────────────
-section("Tier 3 — Damage inference and valuation (weights NOT in this archive)")
+section("Tier 3 — Damage inference and valuation (YOLO/Qwen assets and cache)")
 
-for path, what in [
-    (ROOT / "final_best.pt", "YOLO26 damage detection weights"),
-    (ROOT / "models" / "qwen3-vl-4b-car-damage-lora", "Qwen VLM LoRA adapter"),
-    (ROOT / "models" / "qwen3-vl-4b-instruct", "Qwen VLM base model"),
-]:
-    exists = path.exists()
-    line(True if exists else None, what, "" if exists else f"absent: {path.name}")
-    if not exists:
-        warnings.append(f"{what} absent — /verify-claim will return 503 INFERENCE_UNAVAILABLE.")
+yolo_weights = ROOT / "final_best.pt"
+yolo_ready = yolo_weights.is_file() and yolo_weights.stat().st_size > 1_000_000
+line(True if yolo_ready else None, "YOLO26 damage detection weights", f"{yolo_weights.stat().st_size:,} bytes" if yolo_ready else f"absent or too small: {yolo_weights.name}")
+if not yolo_ready:
+    warnings.append("YOLO checkpoint absent — /verify-claim cannot run damage inference.")
+
+adapter = ROOT / "models" / "qwen3-vl-4b-car-damage-lora"
+required_adapter_files = ("adapter_config.json", "adapter_model.safetensors", "tokenizer.json")
+missing_adapter_files = [name for name in required_adapter_files if not (adapter / name).is_file()]
+adapter_ready = not missing_adapter_files
+line(True if adapter_ready else None, "Qwen car-damage LoRA adapter", "complete" if adapter_ready else f"missing {', '.join(missing_adapter_files)}")
+if not adapter_ready:
+    warnings.append("Qwen LoRA adapter incomplete — severity inference cannot start.")
+
+try:
+    sys.path.insert(0, str(ROOT))
+    from aivala_preflight import find_local_hf_model
+    qwen_base = find_local_hf_model("Qwen/Qwen3-VL-4B-Instruct", os.environ.get("QWEN_BASE_MODEL_PATH"))
+except Exception:
+    qwen_base = None
+line(True if qwen_base else None, "Qwen VLM base-model cache", str(qwen_base) if qwen_base else "no complete local snapshot")
+if not qwen_base:
+    warnings.append("Qwen base model absent from local cache — run setup_local_ai.py.")
 
 # ── Verdict ──────────────────────────────────────────────────────────────
 section("Verdict")

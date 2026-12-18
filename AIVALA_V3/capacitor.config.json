@@ -1,5 +1,10 @@
 {
   "appId": "com.saumi.aivala",
   "appName": "AIVALA",
-  "webDir": "dist"
+  "webDir": "dist",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
 }

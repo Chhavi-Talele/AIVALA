@@ -83,7 +83,7 @@ export default function FraudAnalytics() {
 
           <Tabs defaultValue="security_stages" className="space-y-4">
             <TabsList>
-              <TabsTrigger value="security_stages">5-Stage Security Pipeline</TabsTrigger>
+              <TabsTrigger value="security_stages">4-Stage Security Pipeline</TabsTrigger>
               <TabsTrigger value="trends">Trends</TabsTrigger>
               <TabsTrigger value="patterns">Patterns</TabsTrigger>
               <TabsTrigger value="geographic">Geographic</TabsTrigger>
@@ -121,7 +121,7 @@ export default function FraudAnalytics() {
                 </Card>
                 <Card className="border-indigo-200 bg-indigo-50/50">
                   <CardContent className="p-4">
-                    <p className="text-xs font-semibold text-indigo-800 uppercase">Stage 5: Local receipt</p>
+                    <p className="text-xs font-semibold text-indigo-800 uppercase">Stage 4: Local receipt</p>
                     <p className="text-2xl font-bold text-indigo-700 mt-1">—</p>
                     <p className="text-[11px] text-indigo-600 mt-1">Not a blockchain transaction</p>
                   </CardContent>
@@ -130,7 +130,7 @@ export default function FraudAnalytics() {
 
               <Card>
                 <CardHeader>
-                  <CardTitle>5-Stage Security Layer Verification Audit Breakdown</CardTitle>
+                  <CardTitle>4-Stage Security Layer Verification Audit Breakdown</CardTitle>
                   <CardDescription>
                     Performance breakdown of each security filter stage across all submitted insurance claim payloads
                   </CardDescription>
@@ -163,7 +163,7 @@ export default function FraudAnalytics() {
                         color: "bg-amber-500",
                       },
                       {
-                        stage: "Stage 5: YOLO/Qwen & Local Audit Receipt",
+                        stage: "Stage 4: YOLO/Qwen & Local Audit Receipt",
                         passRate: null,
                         failed: "Receipts are stored locally; no blockchain is connected.",
                         color: "bg-indigo-500",

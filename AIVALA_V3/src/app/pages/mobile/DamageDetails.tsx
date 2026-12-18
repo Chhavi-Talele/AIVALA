@@ -1,22 +1,32 @@
 import { useNavigate, useParams } from "react-router";
 import { Button } from "@/app/components/ui/button";
 import { Card, CardContent } from "@/app/components/ui/card";
-import { Badge } from "@/app/components/ui/badge";
 import { ArrowLeft, Car, XCircle } from "lucide-react";
-import type { HFAnalysisResult } from "@/app/utils/huggingFaceService";
-import FiveStageSecurityCard from "@/app/components/security/FiveStageSecurityCard";
-import { parseStoredAnalysis, readStoredAnalysis } from "@/app/utils/securityBackendService";
+import { useStoredAnalysis } from "@/app/utils/useStoredAnalysis";
+
+const severityNames: Record<string, string> = {
+  minor: "Minor",
+  semi_minor: "Mild",
+  moderate: "Moderate",
+  semi_moderate: "Significant",
+  semi_severe: "Very significant",
+  severe: "Severe",
+};
 
 export default function DamageDetails() {
   const { claimId } = useParams();
   const navigate = useNavigate();
 
-  // Read AI analysis — no mock data fallback
-  const storedAnalysis = readStoredAnalysis(claimId);
-  const aiData: HFAnalysisResult | null = parseStoredAnalysis(storedAnalysis);
+  const { analysis: aiData, loaded: analysisLoaded } = useStoredAnalysis(claimId);
 
   const damageAreas = aiData?.damageAreas || [];
   const annotatedImage = aiData?.annotated_image;
+  const damageTypes = [...new Set(damageAreas.flatMap((area) =>
+    area.findings?.map((finding) => finding.damage_type) ?? [],
+  ))];
+  const evidenceByFrame = new Map(
+    aiData?.detection_frames.filter((frame) => frame.frame_id && frame.image).map((frame) => [frame.frame_id, frame.image]),
+  );
 
   return (
     <div className="min-h-screen bg-gray-50 pb-12">
@@ -30,37 +40,41 @@ export default function DamageDetails() {
         </Button>
         <div>
           <h1 className="text-xl">Damage Analysis</h1>
-          <p className="text-sm text-gray-500">
-            {aiData?.isAiGenerated
-              ? "AI Vision & Severity Engine"
-              : "AI-detected damage areas"}
-          </p>
         </div>
       </div>
 
       <div className="p-6 space-y-4">
-        {/* 5-Stage Security Verification Header */}
-        {aiData && (
-          <FiveStageSecurityCard
-            securityDetails={aiData.fiveStageSecurity}
-            auditReceipt={aiData.cryptographicLedgerReceipt}
-            compact={true}
-            defaultExpanded={false}
-          />
+        {!aiData && !analysisLoaded && (
+          <Card>
+            <CardContent className="p-6 text-center text-sm text-gray-500">
+              Loading saved analysis…
+            </CardContent>
+          </Card>
         )}
-        {/* No AI data state */}
-        {!aiData && (
+        {!aiData && analysisLoaded && (
           <Card className="bg-red-50 border-red-200">
             <CardContent className="p-6 text-center">
               <XCircle className="h-12 w-12 text-red-400 mx-auto mb-3" />
               <h3 className="font-medium mb-2">No Analysis Available</h3>
               <p className="text-sm text-gray-600 mb-4">
-                No AI analysis results found for this claim. Please submit a
-                video for analysis first.
+                Submit a recording to get a damage assessment.
               </p>
               <Button onClick={() => navigate("/app/new-claim")}>
                 Start New Claim
               </Button>
+            </CardContent>
+          </Card>
+        )}
+
+        {damageTypes.length > 0 && (
+          <Card>
+            <CardContent className="p-4">
+              <h2 className="font-semibold">Damage types found</h2>
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {damageTypes.map((type) => (
+                  <li key={type} className="rounded-full bg-blue-50 px-3 py-1 text-sm capitalize text-blue-900">{type}</li>
+                ))}
+              </ul>
             </CardContent>
           </Card>
         )}
@@ -73,7 +87,7 @@ export default function DamageDetails() {
                 {annotatedImage ? (
                   <img
                     src={annotatedImage}
-                    alt="AI YOLO Annotated Frame"
+                    alt="Vehicle damage highlighted in your recording"
                     className="w-full h-full object-contain"
                   />
                 ) : (
@@ -90,9 +104,6 @@ export default function DamageDetails() {
                           height: `${area.coordinates.height}%`,
                         }}
                       >
-                        <div className="absolute -top-6 left-0 bg-red-500 text-white text-xs px-2 py-1 rounded">
-                          {area.id}
-                        </div>
                       </div>
                     ))}
                   </>
@@ -100,9 +111,9 @@ export default function DamageDetails() {
               </div>
               <p className="text-xs text-gray-500 mt-2 text-center">
                 {annotatedImage
-                  ? "Frame extracted & bounding boxes annotated by AI Vision Model"
+                  ? "Overview from your recording"
                   : damageAreas.length > 0
-                    ? "AI Highlighted Damage Areas"
+                    ? "Highlighted damage areas"
                     : "No damage areas detected"}
               </p>
             </CardContent>
@@ -113,7 +124,7 @@ export default function DamageDetails() {
         {damageAreas.length === 0 && aiData && (
           <Card>
             <CardContent className="p-6 text-center text-gray-500">
-              No specific damage areas were detected by the AI model.
+              No damage was visible in the recording.
             </CardContent>
           </Card>
         )}
@@ -123,17 +134,9 @@ export default function DamageDetails() {
             <CardContent className="p-4">
               <div className="flex justify-between items-start mb-3">
                 <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <Badge variant="destructive">{area.id}</Badge>
-                    <h3 className="font-medium">{area.type}</h3>
-                  </div>
-                  <p className="text-sm text-gray-600">
-                    Confidence: {area.confidence}%
-                  </p>
-                  {area.severityNote && (
-                    <p className="text-xs text-gray-400 mt-1">
-                      {area.severityNote}
-                    </p>
+                  <h3 className="font-medium capitalize">{area.type}</h3>
+                  {!area.findings?.length && severityNames[area.severityLabel] && (
+                    <p className="text-xs text-gray-600">{severityNames[area.severityLabel]}</p>
                   )}
                 </div>
                 <div className="text-right">
@@ -141,13 +144,10 @@ export default function DamageDetails() {
                     ₹{area.cost.toLocaleString()}
                   </p>
                   <p className="text-xs text-gray-500">Est. parts cost</p>
-                  <p className="text-xs text-gray-400 capitalize mt-1">
-                    {area.severityLabel}
-                  </p>
                 </div>
               </div>
 
-              {area.cropImage && (
+              {!area.findings?.length && area.cropImage && (
                 <div className="mb-3 rounded-lg overflow-hidden border border-gray-200 h-28 bg-black">
                   <img
                     src={area.cropImage}
@@ -157,42 +157,47 @@ export default function DamageDetails() {
                 </div>
               )}
 
-              <div className="space-y-2">
-                <div>
-                  <div className="flex justify-between text-sm mb-1">
-                    <span className="text-gray-600">Severity</span>
-                    <span>{area.severity}/10</span>
-                  </div>
-                  <div className="h-2 bg-gray-200 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full ${
-                        area.severity > 7
-                          ? "bg-red-500"
-                          : area.severity > 4
-                            ? "bg-yellow-500"
-                            : "bg-green-500"
-                      }`}
-                      style={{ width: `${area.severity * 10}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
+              {!area.findings?.length && area.severityNote && (
+                <p className="text-sm leading-relaxed text-gray-700">
+                  {area.severityNote.replace(/^Average severity [^.]+\.\s*/i, "")}
+                </p>
+              )}
 
-              {/* Itemized 3-Line Decision Rationale */}
-              <div className="mt-3 p-3 bg-slate-900 text-white rounded-lg space-y-1.5 text-xs font-sans">
-                <div className="flex items-start gap-2">
-                  <span className="text-emerald-400 font-bold">Line 1:</span>
-                  <span><strong>Visual Target:</strong> {area.type} detected at {area.confidence}% confidence.</span>
-                </div>
-                <div className="flex items-start gap-2">
-                  <span className="text-amber-400 font-bold">Line 2:</span>
-                  <span><strong>Severity Rating:</strong> {area.severityLabel.toUpperCase()} — {area.severityNote || "Evaluated by Vision VLM."}</span>
-                </div>
-                <div className="flex items-start gap-2">
-                  <span className="text-blue-400 font-bold">Line 3:</span>
-                  <span><strong>Cost Valuation:</strong> Base replacement/repair value ₹{area.cost.toLocaleString("en-IN")}.</span>
-                </div>
-              </div>
+              {area.findings?.map((finding) => {
+                const still = evidenceByFrame.get(finding.evidence_frame_id);
+                const box = finding.bbox;
+                const severity = severityNames[finding.severity];
+                return (
+                  <section key={`${finding.damage_type}-${finding.location || ""}`} className="mt-3 space-y-2 border-t border-gray-100 pt-3">
+                    <div>
+                      <h4 className="font-medium capitalize">{finding.damage_type}</h4>
+                      {(finding.location || severity) && (
+                        <p className="text-xs text-gray-600">{[finding.location, severity].filter(Boolean).join(" · ")}</p>
+                      )}
+                    </div>
+                    {finding.observations?.map((observation) => (
+                      <p key={observation} className="text-sm leading-relaxed text-gray-700">{observation}</p>
+                    ))}
+                    {still && (
+                      <figure className="relative overflow-hidden rounded-lg bg-gray-900">
+                        <img src={still} alt={`${finding.damage_type} on the ${area.type.toLowerCase()}`} className="block w-full" />
+                        {box && box.length === 4 && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute rounded-sm border-2 border-amber-400"
+                            style={{
+                              left: `${box[0] * 100}%`,
+                              top: `${box[1] * 100}%`,
+                              width: `${(box[2] - box[0]) * 100}%`,
+                              height: `${(box[3] - box[1]) * 100}%`,
+                            }}
+                          />
+                        )}
+                      </figure>
+                    )}
+                  </section>
+                );
+              })}
             </CardContent>
           </Card>
         ))}

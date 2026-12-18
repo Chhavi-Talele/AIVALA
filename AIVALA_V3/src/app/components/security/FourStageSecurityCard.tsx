@@ -15,85 +15,77 @@ import {
   Fingerprint,
   Database,
   Scan,
-  Cpu,
 } from "lucide-react";
-import type { FiveStageSecurityDetails, FiveStageSecurityItem } from "@/app/utils/huggingFaceService";
+import type { FourStageSecurityDetails, FourStageSecurityItem } from "@/app/utils/huggingFaceService";
 import { toast } from "sonner";
 
-interface FiveStageSecurityCardProps {
-  securityDetails?: FiveStageSecurityDetails;
+interface FourStageSecurityCardProps {
+  securityDetails?: FourStageSecurityDetails;
   compact?: boolean;
   defaultExpanded?: boolean;
   className?: string;
   auditReceipt?: string;
 }
 
-export default function FiveStageSecurityCard({
+export default function FourStageSecurityCard({
   securityDetails,
   compact = false,
   defaultExpanded = false,
   className = "",
   auditReceipt,
-}: FiveStageSecurityCardProps) {
+}: FourStageSecurityCardProps) {
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
   const [copiedReceipt, setCopiedReceipt] = useState(false);
 
   // Older claims may not contain a server-issued audit. Never invent passes.
-  const defaultStages: FiveStageSecurityItem[] = [
+  const defaultStages: FourStageSecurityItem[] = [
     {
       stage: 1,
-      name: "Stage 1: Video Metadata & Decodability",
-      shortName: "Video Metadata",
+      name: "Stage 1: Video metadata and integrity",
+      shortName: "Metadata",
       status: "SKIPPED",
       details: "No server-issued metadata result is stored for this older claim.",
     },
     {
       stage: 2,
-      name: "Stage 2: Perceptual Hash (pHash) Fingerprinting",
-      shortName: "pHash Structural",
+      name: "Stage 2: Duplicate and motion checks",
+      shortName: "Duplicate Check",
       status: "SKIPPED",
-      details: "No server-issued frame fingerprint is stored for this older claim.",
+      details: "No server-issued duplicate or motion result is stored for this older claim.",
     },
     {
       stage: 3,
-      name: "Stage 3: Persistent Duplicate Evidence Check",
-      shortName: "Duplicate Check",
+      name: "Stage 3: Visual tampering and replay",
+      shortName: "Visual Integrity",
       status: "SKIPPED",
-      details: "No persistent duplicate-check result is stored for this older claim.",
+      details: "No server-issued visual tampering result is stored for this older claim.",
     },
     {
       stage: 4,
-      name: "Stage 4: ELA & Display Re-recording Screen",
-      shortName: "Authenticity Screen",
+      name: "Stage 4: Registration and policyholder validation",
+      shortName: "Registration",
       status: "SKIPPED",
-      details: "No ELA or display re-recording result is stored for this older claim.",
-    },
-    {
-      stage: 5,
-      name: "Stage 5: Optional public-web reverse search",
-      shortName: "Optional Search",
-      status: "SKIPPED",
-      details: "This optional check was not performed. A local audit receipt, when available, is shown separately below.",
+      details: "No server-issued registration result is stored for this older claim.",
     },
   ];
 
-  const stagesList: FiveStageSecurityItem[] = securityDetails
+  const stagesList: FourStageSecurityItem[] = securityDetails
     ? [
         securityDetails.stage1_exif,
         securityDetails.stage2_phash,
         securityDetails.stage3_ela,
-        securityDetails.stage4_deepfake,
-        securityDetails.stage5_reverse_search,
+        securityDetails.stage4_registration,
       ]
     : defaultStages;
 
   const failedStage = stagesList.find((s) => s.status === "FAILED");
   const warningStage = stagesList.find((s) => s.status === "WARNING");
-  const requiredStages = stagesList.filter((s) => !(s.stage === 5 && s.status === "SKIPPED"));
+  const requiredStages = stagesList.filter((s) => !(s.stage === 4 && s.status === "SKIPPED"));
   const isAllPassed = requiredStages.length > 0 && requiredStages.every((s) => s.status === "PASSED") && !failedStage && !warningStage;
   const issueStage = failedStage || warningStage;
   const auditUnavailable = stagesList.every((s) => s.status === "SKIPPED");
-  const optionalStageSkipped = stagesList.some((s) => s.stage === 5 && s.status === "SKIPPED");
+  const testingBypass = securityDetails?.overallStatus === "BYPASSED";
+  const registrationSkipped = stagesList.some((s) => s.stage === 4 && s.status === "SKIPPED");
 
   const getStageIcon = (stageNum: number) => {
     switch (stageNum) {
@@ -102,11 +94,9 @@ export default function FiveStageSecurityCard({
       case 2:
         return <Fingerprint className="h-4 w-4" />;
       case 3:
-        return <Database className="h-4 w-4" />;
-      case 4:
         return <Scan className="h-4 w-4" />;
-      case 5:
-        return <Cpu className="h-4 w-4" />;
+      case 4:
+        return <Database className="h-4 w-4" />;
       default:
         return <ShieldCheck className="h-4 w-4" />;
     }
@@ -175,7 +165,7 @@ export default function FiveStageSecurityCard({
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-semibold text-gray-900 dark:text-gray-100 text-base">
-                  5-Stage Security Pipeline
+                  4-Stage Security Pipeline
                 </h3>
                 <Badge
                   className={
@@ -186,7 +176,9 @@ export default function FiveStageSecurityCard({
                       : "bg-orange-100 text-orange-800 font-semibold"
                   }
                 >
-                  {isAllPassed
+                  {testingBypass
+                    ? "TEST MODE — BYPASSED"
+                    : isAllPassed
                     ? "Checks complete"
                     : failedStage
                     ? "Security Failure"
@@ -196,9 +188,11 @@ export default function FiveStageSecurityCard({
                 </Badge>
               </div>
               <p className="text-xs text-gray-500 mt-0.5">
-                {isAllPassed
-                  ? optionalStageSkipped
-                    ? "Required evidence checks completed; optional check was not performed"
+                {testingBypass
+                  ? "All four forensic checks were disabled. This result is unverified and for testing only."
+                  : isAllPassed
+                  ? registrationSkipped
+                    ? "Required evidence checks completed; registration details were not supplied"
                     : "Evidence checks and computer vision analysis completed"
                   : failedStage
                   ? `Halted at Stage ${issueStage?.stage}: ${issueStage?.shortName}`
@@ -206,7 +200,7 @@ export default function FiveStageSecurityCard({
                   ? "No server-issued audit is stored for this claim"
                   : issueStage
                     ? `Review Stage ${issueStage.stage}: ${issueStage.shortName}`
-                    : "Optional checks were not performed"}
+                    : "Registration check was skipped"}
               </p>
             </div>
           </div>
@@ -225,8 +219,8 @@ export default function FiveStageSecurityCard({
           </Button>
         </div>
 
-        {/* 5-Step Pipeline Graphical Timeline */}
-        <div className="grid grid-cols-5 gap-1.5 sm:gap-2 my-3">
+        {/* 4-Step Pipeline Graphical Timeline */}
+        <div className="grid grid-cols-4 gap-1.5 sm:gap-2 my-3">
           {stagesList.map((stg) => {
             const passed = stg.status === "PASSED";
             const failed = stg.status === "FAILED";
@@ -348,7 +342,7 @@ export default function FiveStageSecurityCard({
             onClick={() => setIsExpanded(!isExpanded)}
             className="w-full text-center text-xs text-blue-600 hover:text-blue-800 font-medium mt-3 pt-2 border-t border-blue-100/50 flex items-center justify-center gap-1"
           >
-            {isExpanded ? "Hide 5-Stage Details" : "View Technical 5-Stage Audit Details"}
+            {isExpanded ? "Hide 4-Stage Details" : "View Technical 4-Stage Audit Details"}
             {isExpanded ? (
               <ChevronUp className="h-3.5 w-3.5" />
             ) : (

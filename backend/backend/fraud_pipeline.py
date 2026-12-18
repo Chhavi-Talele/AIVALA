@@ -1,4 +1,4 @@
-"""AIVALA 5-Layer Digital Forensics Fraud Detection Engine.
+"""AIVALA 4-Layer Digital Forensics Fraud Detection Engine.
 
 This module implements the AivalaFraudPipeline class for motor insurance claims:
 - Layer 1: EXIF Metadata & Container Integrity Check
@@ -6,9 +6,7 @@ This module implements the AivalaFraudPipeline class for motor insurance claims:
            re-submission detection (direction-invariant)
 - Layer 3: Visual Tampering — screen/monitor re-recording, localized generative
            editing, motion-compensated overlay detection, and ELA heuristics
-- Layer 4: Claimant face check — the deepfake classifier runs on any face
-           found; the layer abstains if no face is found
-- Layer 5: Vehicle Registration & Policyholder Validation
+- Layer 4: Vehicle Registration & Policyholder Validation (disabled)
 
 The layers run as a strict waterfall: the first failing layer returns
 immediately and every later stage is reported as SKIPPED.
@@ -19,11 +17,9 @@ Two invariants this module depends on
    sequences position by position; if the audit and the stored fingerprint
    sample a different number of frames, those positions describe different
    instants and the comparison silently under-reports.
-2. ``FACE_GATE_ENFORCED`` selects Layer 4's no-face behaviour: False abstains
-   (passes) when no usable face is found and only rejects a face that is
-   present and judged synthetic; True rejects with REJECTED_NO_FACE_DETECTED.
 
-Honest scope note: the TruFor / Noiseprint++ / F3-Net names below refer to
+
+Honest scope note: the TruFor / Noiseprint++ names below refer to
 handcrafted heuristics inspired by those papers.  No trained weights for them
 are loaded anywhere in this file.
 """
@@ -71,34 +67,11 @@ if DEV_TESTING_MODE:
         "(3) trufor_integrity_score whole-image integrity score."
     )
 
-# Modern Face Detector Imports with Dynamic Fallback (MTCNN / RetinaFace / OpenCV)
-HAS_MTCNN = False
-MTCNN_DETECTOR = None
-try:
-    from facenet_pytorch import MTCNN as FacenetMTCNN  # type: ignore
-    MTCNN_DETECTOR = FacenetMTCNN(keep_all=True, post_process=False)
-    HAS_MTCNN = True
-except Exception:
-    try:
-        from mtcnn import MTCNN as StandardMTCNN  # type: ignore
-        MTCNN_DETECTOR = StandardMTCNN()
-        HAS_MTCNN = True
-    except Exception:
-        HAS_MTCNN = False
-
-HAS_RETINAFACE = False
-try:
-    from retinaface import RetinaFace  # type: ignore
-    HAS_RETINAFACE = True
-except Exception:
-    HAS_RETINAFACE = False
-
-# ─────────────────────────────────────────────────────────────────────────────
 # FORENSIC THRESHOLDS
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── Unified evidence sampling ────────────────────────────────────────────────
-# CRITICAL: run_5_layer_audit() and fingerprint_video() MUST sample the same
+# CRITICAL: run_4_layer_audit() and fingerprint_video() MUST sample the same
 # number of frames on the same normalised timeline, otherwise every positional
 # comparison in Layer 2 (anchors, per-index consensus, reversal detection)
 # compares frames taken at different points in time and silently under-reports.
@@ -180,25 +153,6 @@ NOISE_INCONSISTENCY_MAX = 22.0
 TRUFOR_INTEGRITY_PRIMARY = 45.0
 TRUFOR_INTEGRITY_SECONDARY = 50.0
 
-L4_LAPLACIAN_MIN = 8.0
-L4_FAD_MIN = 0.00008
-L4_LFS_MAX = 0.045
-L4_VAR_GATE = 15.0
-SKIN_VAR_CEILING = 900.0
-MIN_FACE_CROP_PX = 100
-
-# ── Layer 4: face presence ───────────────────────────────────────────────────
-# False: a video with no qualifying face abstains at Layer 4 (no deepfake
-# analysis).  True: no face means rejection.
-FACE_GATE_ENFORCED = False
-FACE_MIN_DETECTION_SCORE = 0.65     # YuNet score floor
-FACE_MIN_FRAMES_WITH_FACE = 1       # sampled keyframes that must contain a face
-FACE_ABSENT_ERROR_CODE = "REJECTED_NO_FACE_DETECTED"
-# Below this pixel size a detection is not trustworthy evidence of a claimant.
-FACE_MIN_BOX_PX = 40
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # FORENSIC ANTI-SPOOFING & TAMPERING DETECTOR CLASSES
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -894,7 +848,7 @@ def detect_screen_rerecording(keyframes: list[np.ndarray]) -> tuple[bool, dict[s
 
 
 def detect_localized_generative_tampering(
-    frame: np.ndarray, block: int = 32, has_face: bool | None = None
+    frame: np.ndarray, block: int = 32
 ) -> tuple[bool, dict[str, Any]]:
     """Localized inpainting / generative-edit detector for Layer 3.
 
@@ -1443,7 +1397,7 @@ class BlockHashTamperDetector:
 
 
 class AivalaFraudPipeline:
-    """Standalone 5-Layer Digital Forensics Fraud Detection Engine."""
+    """Standalone 4-Layer Digital Forensics Fraud Detection Engine."""
 
     MANIPULATION_SOFTWARE_TAGS = [
         "photoshop",
@@ -1474,23 +1428,6 @@ class AivalaFraudPipeline:
         phash_threshold: int = 12,
     ):
         self.phash_threshold = phash_threshold
-        self._yunet_detector = None
-        self.face_cascade = None
-        self.profile_cascade = None
-        if hasattr(cv2, "CascadeClassifier") and hasattr(cv2, "data") and hasattr(cv2.data, "haarcascades"):
-            cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
-            if os.path.exists(cascade_path):
-                try:
-                    self.face_cascade = cv2.CascadeClassifier(cascade_path)
-                except Exception:
-                    self.face_cascade = None
-            profile_path = os.path.join(cv2.data.haarcascades, "haarcascade_profileface.xml")
-            if os.path.exists(profile_path):
-                try:
-                    self.profile_cascade = cv2.CascadeClassifier(profile_path)
-                except Exception:
-                    self.profile_cascade = None
-
     def _is_whatsapp_media(self, media_input: str | Path | bytes | Image.Image | np.ndarray) -> bool:
         """Check if media originates from WhatsApp/AirDrop transfer via filename, container bytes, or EXIF."""
         if DEV_TESTING_MODE:
@@ -1510,232 +1447,6 @@ class AivalaFraudPipeline:
         except Exception:
             pass
         return False
-
-    def _detect_faces_onnx(self, frame: np.ndarray, threshold: float = 0.35) -> list[tuple[int, int, int, int]]:
-        """UltraFace ONNX DNN face detector integration for OpenCV 5.0+."""
-        try:
-            if not hasattr(self, "_onnx_face_net") or self._onnx_face_net is None:
-                models_dir = _get_canonical_models_dir()
-                onnx_path = models_dir / "version-RFB-320.onnx"
-                if onnx_path.exists() and hasattr(cv2, "dnn") and hasattr(cv2.dnn, "readNetFromONNX"):
-                    self._onnx_face_net = cv2.dnn.readNetFromONNX(str(onnx_path))
-                else:
-                    self._onnx_face_net = None
-
-            if self._onnx_face_net is None:
-                return []
-
-            h, w, _ = frame.shape
-            resized = cv2.resize(frame, (320, 240))
-            rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-            blob = cv2.dnn.blobFromImage(rgb, 1 / 127.5, (320, 240), (127.5, 127.5, 127.5), swapRB=False)
-            self._onnx_face_net.setInput(blob)
-            scores, boxes = self._onnx_face_net.forward(["scores", "boxes"])
-            boxes = np.squeeze(boxes)
-            scores = np.squeeze(scores)
-
-            faces = []
-            if len(boxes.shape) >= 2:
-                for i in range(boxes.shape[0]):
-                    score = float(scores[i, 1]) if len(scores.shape) > 1 else float(scores[i])
-                    if score > threshold:
-                        box = boxes[i, :]
-                        x1 = int(box[0] * w)
-                        y1 = int(box[1] * h)
-                        x2 = int(box[2] * w)
-                        y2 = int(box[3] * h)
-                        fw, fh = max(1, x2 - x1), max(1, y2 - y1)
-                        if fw >= 20 and fh >= 20:
-                            faces.append((max(0, x1), max(0, y1), fw, fh))
-            unique_faces: list[tuple[int, int, int, int]] = []
-            for f in faces:
-                if not any(abs(f[0] - u[0]) < 35 and abs(f[1] - u[1]) < 35 for u in unique_faces):
-                    unique_faces.append(f)
-            return unique_faces
-        except Exception as exc:
-            logger.debug(f"ONNX face detector error: {exc}")
-            return []
-
-    def face_detector_capability(self) -> dict[str, Any]:
-        """Report which face-detection backends are actually usable right now.
-
-        The mandatory Layer 4 gate is only as trustworthy as the detector behind
-        it.  If the YuNet/UltraFace ONNX weights are absent — as they are in a
-        fresh checkout, since the model files are not committed — detection
-        silently degrades to Haar cascades, which miss profile views, harsh
-        lighting and sunglasses.  A strict gate on top of a weak detector turns
-        a legitimate claim into a fraud rejection, so the gate has to know the
-        difference between "no face is present" and "nothing here can find one".
-        """
-        models_dir = _get_canonical_models_dir()
-        yunet = bool(
-            hasattr(cv2, "FaceDetectorYN")
-            and (models_dir / "face_detection_yunet_2023mar.onnx").exists()
-        )
-        ultraface = bool(
-            hasattr(cv2, "dnn") and (models_dir / "version-RFB-320.onnx").exists()
-        )
-        haar = bool(
-            self.face_cascade is not None
-            and not (hasattr(self.face_cascade, "empty") and self.face_cascade.empty())
-        )
-        return {
-            "yunet": yunet,
-            "ultraface": ultraface,
-            "mtcnn": bool(HAS_MTCNN),
-            "retinaface": bool(HAS_RETINAFACE),
-            "haar_cascade": haar,
-            # A DNN-class detector is what makes a strict gate defensible.
-            "dnn_available": bool(yunet or ultraface or HAS_MTCNN or HAS_RETINAFACE),
-            "any_available": bool(yunet or ultraface or HAS_MTCNN or HAS_RETINAFACE or haar),
-            "models_dir": str(models_dir),
-        }
-
-    def _detect_faces_yunet(self, frame: np.ndarray, score_threshold: float = 0.65) -> list[tuple[int, int, int, int]]:
-        """OpenCV YuNet Open-Source Face Detector (face_detection_yunet_2023mar.onnx)."""
-        try:
-            if frame is None or frame.size == 0 or not hasattr(cv2, "FaceDetectorYN"):
-                return []
-
-            models_dir = _get_canonical_models_dir()
-            yunet_path = models_dir / "face_detection_yunet_2023mar.onnx"
-            if not yunet_path.exists():
-                return []
-
-            h, w, _ = frame.shape
-            if not hasattr(self, "_yunet_detector") or self._yunet_detector is None:
-                try:
-                    self._yunet_detector = cv2.FaceDetectorYN.create(
-                        str(yunet_path), "", (w, h), score_threshold, 0.3, 5000
-                    )
-                except Exception as create_err:
-                    logger.debug(f"YuNet creation error: {create_err}")
-                    self._yunet_detector = None
-
-            if self._yunet_detector is None:
-                return []
-
-            self._yunet_detector.setInputSize((w, h))
-            _, faces = self._yunet_detector.detect(frame)
-
-            face_boxes: list[tuple[int, int, int, int]] = []
-            if faces is not None:
-                for face in faces:
-                    x, y, fw, fh = [int(v) for v in face[0:4]]
-                    x1 = max(0, x)
-                    y1 = max(0, y)
-                    fw = max(1, min(w - x1, fw))
-                    fh = max(1, min(h - y1, fh))
-                    if fw >= 20 and fh >= 20:
-                        face_boxes.append((x1, y1, fw, fh))
-            return face_boxes
-        except Exception as exc:
-            logger.debug(f"YuNet face detector error: {exc}")
-            return []
-
-    def _detect_faces(self, frame: np.ndarray) -> list[tuple[int, int, int, int]]:
-        """Multi-backend face detector supporting OpenCV YuNet ONNX, MTCNN/RetinaFace, ONNX DNN, with OpenCV CLAHE multi-cascade fallback.
-
-        Handles bad lighting, harsh shadows, sunglasses, and profile face angles cleanly.
-        Returns list of face bounding boxes (x, y, w, h).
-        """
-        faces: list[tuple[int, int, int, int]] = []
-        if frame is None or frame.size == 0:
-            return faces
-
-        # 1. Try OpenCV YuNet Open-Source Face Detector (Primary ONNX model)
-        yunet_faces = self._detect_faces_yunet(frame, score_threshold=0.65)
-        if yunet_faces:
-            return yunet_faces
-
-        # 2. Try MTCNN if available
-        if HAS_MTCNN and MTCNN_DETECTOR is not None:
-            try:
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                if hasattr(MTCNN_DETECTOR, 'detect'):
-                    boxes, _ = MTCNN_DETECTOR.detect(rgb)
-                    if boxes is not None:
-                        for box in boxes:
-                            x1, y1, x2, y2 = [int(v) for v in box]
-                            w, h = max(1, x2 - x1), max(1, y2 - y1)
-                            if w >= 30 and h >= 30:
-                                faces.append((max(0, x1), max(0, y1), w, h))
-                        if faces:
-                            return faces
-                elif hasattr(MTCNN_DETECTOR, 'detect_faces'):
-                    res = MTCNN_DETECTOR.detect_faces(rgb)
-                    for r in res:
-                        box = r.get("box", [])
-                        if len(box) == 4:
-                            x, y, w, h = box
-                            if w >= 30 and h >= 30:
-                                faces.append((max(0, x), max(0, y), w, h))
-                    if faces:
-                        return faces
-            except Exception as exc:
-                logger.debug(f"MTCNN face detection error: {exc}")
-
-        # 2. Try RetinaFace if available
-        if HAS_RETINAFACE:
-            try:
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                res = RetinaFace.detect_faces(rgb)
-                if isinstance(res, dict):
-                    for k, v in res.items():
-                        facial_area = v.get("facial_area", [])
-                        if len(facial_area) == 4:
-                            x1, y1, x2, y2 = facial_area
-                            w, h = max(1, x2 - x1), max(1, y2 - y1)
-                            if w >= 30 and h >= 30:
-                                faces.append((max(0, x1), max(0, y1), w, h))
-                    if faces:
-                        return faces
-            except Exception as exc:
-                logger.debug(f"RetinaFace face detection error: {exc}")
-
-        # 3. Try UltraFace ONNX DNN Detector
-        onnx_faces = self._detect_faces_onnx(frame, threshold=0.70)
-        if onnx_faces:
-            return onnx_faces
-
-        # 4. Robust OpenCV Fallback: CLAHE contrast normalization + Multi-Cascade Ensemble
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-        gray_clahe = clahe.apply(gray)
-
-        for g_img in [gray_clahe, gray]:
-            if self.face_cascade is not None and not (hasattr(self.face_cascade, 'empty') and self.face_cascade.empty()):
-                try:
-                    detected = self.face_cascade.detectMultiScale(
-                        g_img, scaleFactor=1.1, minNeighbors=7, minSize=(60, 60)
-                    )
-                    for box in detected:
-                        faces.append(tuple(int(v) for v in box))
-                except Exception:
-                    pass
-
-            if self.profile_cascade is not None and not (hasattr(self.profile_cascade, 'empty') and self.profile_cascade.empty()):
-                try:
-                    prof_detected = self.profile_cascade.detectMultiScale(
-                        g_img, scaleFactor=1.1, minNeighbors=7, minSize=(60, 60)
-                    )
-                    for box in prof_detected:
-                        faces.append(tuple(int(v) for v in box))
-                except Exception:
-                    pass
-
-            if faces:
-                break
-
-        unique_faces: list[tuple[int, int, int, int]] = []
-        for f in faces:
-            if not any(abs(f[0] - u[0]) < 25 and abs(f[1] - u[1]) < 25 for u in unique_faces):
-                unique_faces.append(f)
-
-        return unique_faces
-
-
-    # ── PERCEPTUAL HASHING HELPER METHODS ─────────────────────────────────────
 
     def _extract_frames_from_video(
         self, video_path: str | Path, n_frames: int = EVIDENCE_FRAME_COUNT
@@ -2543,7 +2254,7 @@ class AivalaFraudPipeline:
             logger.error(f"Error in Layer 2 perceptual hashing: {exc}")
             return False, {"error_code": "FORENSIC_ENGINE_ERROR", "reason": "Layer 2 processing failed"}
 
-    def layer_5_registration_validation_hook(
+    def layer_4_registration_validation_hook(
         self,
         media_input: str | Path | bytes | Image.Image | np.ndarray,
         declared_location: str | None = None,
@@ -2552,7 +2263,7 @@ class AivalaFraudPipeline:
         policyholder_name: str | None = None,
         alternate_names: list[str] | None = None,
     ) -> tuple[bool, dict[str, Any]]:
-        """Layer 5: Registration-number → Policyholder name validation.
+        """Layer 4: Registration-number → Policyholder name validation.
 
         ``policyholder_name`` plus any ``alternate_names`` (e.g. the typed name
         and the logged-in account name) are all candidates: the claim passes if
@@ -2573,10 +2284,10 @@ class AivalaFraudPipeline:
             if candidate and candidate.lower() not in {c.lower() for c in candidates}:
                 candidates.append(candidate)
         policyholder_name = candidates[0] if candidates else None
-        logger.info("[AUDIT] Layer 5 registration validation: plate=%r names=%r", vehicle_number, candidates)
+        logger.info("[AUDIT] Layer 4 registration validation: plate=%r names=%r", vehicle_number, candidates)
 
         if not vehicle_number or not policyholder_name:
-            logger.info("[AUDIT] Layer 5 skipped: vehicle_number or policyholder_name not provided.")
+            logger.info("[AUDIT] Layer 4 skipped: vehicle_number or policyholder_name not provided.")
             return True, {
                 "status": "SKIPPED",
                 "message": "Registration validation skipped: vehicle number or policyholder name not supplied.",
@@ -2593,7 +2304,7 @@ class AivalaFraudPipeline:
                     sys.path.insert(0, _data_dir)
                 from synthetic_registration_dataset import validate_registration
             except ImportError:
-                logger.warning("[AUDIT] Layer 5: registration dataset not importable — skipping.")
+                logger.warning("[AUDIT] Layer 4: registration dataset not importable — skipping.")
                 return True, {
                     "status": "SKIPPED",
                     "message": "Registration dataset unavailable in this deployment.",
@@ -2610,7 +2321,7 @@ class AivalaFraudPipeline:
 
         if not result["passed"]:
             logger.warning(
-                "[AUDIT] Layer 5 REJECTED: plate=%r name=%r error=%s",
+                "[AUDIT] Layer 4 REJECTED: plate=%r name=%r error=%s",
                 vehicle_number, policyholder_name, result.get("error_code"),
             )
             return False, {
@@ -2624,7 +2335,7 @@ class AivalaFraudPipeline:
                 },
             }
 
-        logger.info("[AUDIT] Layer 5 PASSED: %s", result["message"])
+        logger.info("[AUDIT] Layer 4 PASSED: %s", result["message"])
         return True, {
             "status": "PASSED",
             "message": result["message"],
@@ -2637,8 +2348,8 @@ class AivalaFraudPipeline:
 
     # Backward compatibility alias
     # Backwards-compatibility aliases for legacy layer name references
-    layer_5_reverse_search_hook = layer_5_registration_validation_hook
-    layer_3_reverse_search_hook = layer_5_registration_validation_hook
+    layer_5_reverse_search_hook = layer_4_registration_validation_hook
+    layer_3_reverse_search_hook = layer_4_registration_validation_hook
 
     def layer_3_visual_tampering_ela(
         self,
@@ -2803,417 +2514,6 @@ class AivalaFraudPipeline:
     # Backward compatibility alias
     layer_4_visual_tampering_ela = layer_3_visual_tampering_ela
 
-    def _evaluate_skin_texture_variance(self, crop_bgr: np.ndarray) -> float:
-        """Isolate facial skin region via HSV mask and calculate skin texture variance."""
-        try:
-            hsv = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2HSV)
-            ycrcb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2YCrCb)
-            # Dual-band HSV covering red hue wraparound
-            mask_h1 = cv2.inRange(hsv, (0, 20, 40), (25, 255, 255))
-            mask_h2 = cv2.inRange(hsv, (165, 20, 40), (180, 255, 255))
-            mask_hsv = cv2.bitwise_or(mask_h1, mask_h2)
-            # YCrCb skin range (works well across skin tones)
-            mask_ycrcb = cv2.inRange(ycrcb, (0, 133, 77), (255, 173, 127))
-            skin_mask = cv2.bitwise_or(mask_hsv, mask_ycrcb)
-            gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
-            lap = cv2.Laplacian(gray, cv2.CV_64F)
-            skin_lap = lap[skin_mask > 0]
-            if len(skin_lap) >= 40:
-                return float(np.var(skin_lap))
-            return float(np.var(lap))
-        except Exception:
-            return 999.0
-
-    def _evaluate_f3net_frequency_anomalies(self, crop_bgr: np.ndarray) -> tuple[float, float]:
-        """Frequency-domain face forgery heuristic (FAD + LFS).
-
-        This is a handcrafted heuristic inspired by the F3-Net paper
-        (ECCV 2020), NOT a trained neural network.  It uses scipy.fft to
-        compute two signals from the facial ROI:
-
-        1. FAD — global high-frequency energy ratio via 2D-DCT.  Synthetic
-           faces from GANs or diffusion models tend to suppress energy above
-           a radial distance of 0.45 in the normalised frequency plane.
-        2. LFS — local frequency statistics via per-block 8×8 DCT.  Measures
-           the standard deviation of each block's high-AC-coefficient energy
-           ratio.  Spliced face boundaries create spatial frequency
-           discontinuities that increase this metric.
-
-        Returns:
-            (fad_high_ratio, lfs_std_discrepancy)
-        """
-        try:
-            import scipy.fft
-            gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-            h, w = gray.shape
-            if h < 32 or w < 32:
-                return 0.0, 0.0
-
-            # 1. FAD Branch (Frequency-Aware Decomposition)
-            dct2d = scipy.fft.dctn(gray, norm="ortho")
-            abs_dct = np.abs(dct2d)
-            total_energy = np.sum(abs_dct**2) + 1e-9
-
-            Y, X = np.ogrid[:h, :w]
-            dist = np.sqrt((X / max(1, w)) ** 2 + (Y / max(1, h)) ** 2)
-
-            high_mask = dist > 0.45
-            high_energy = np.sum((abs_dct * high_mask) ** 2)
-            fad_high_ratio = float(high_energy / total_energy)
-
-            # 2. LFS Branch (Local Frequency Statistics)
-            block_size = 8
-            n_h = h // block_size
-            n_w = w // block_size
-            if n_h < 2 or n_w < 2:
-                return fad_high_ratio, 0.0
-
-            local_high_ratios = []
-            for bi in range(n_h):
-                for bj in range(n_w):
-                    blk = gray[bi * block_size : (bi + 1) * block_size, bj * block_size : (bj + 1) * block_size]
-                    blk_dct = scipy.fft.dctn(blk, norm="ortho")
-                    blk_abs = np.abs(blk_dct)
-                    blk_tot = np.sum(blk_abs**2) + 1e-9
-
-                    u, v = np.ogrid[:8, :8]
-                    blk_high_mask = (u + v) >= 6
-                    blk_high_e = np.sum((blk_abs * blk_high_mask) ** 2)
-                    local_high_ratios.append(blk_high_e / blk_tot)
-
-            local_arr = np.array(local_high_ratios)
-            lfs_std_discrepancy = float(np.std(local_arr))
-
-            return fad_high_ratio, lfs_std_discrepancy
-
-        except Exception:
-            return 0.0, 0.0
-
-    def layer_4_face_presence_gate(
-        self, frames: list[np.ndarray]
-    ) -> tuple[bool, dict[str, Any]]:
-        """Layer 4 (MANDATORY): a human face must be present in the evidence.
-
-        This is a hard gate, not an advisory check.  The previous behaviour
-        returned ``True`` whenever no face was found — with the rationale that
-        "a claimant may record only the damaged vehicle" — which meant the one
-        thing the layer exists to enforce was the one thing that could never
-        fail it.  Vehicle-only clips (Videos 21 and 41) therefore sailed
-        through, and because Layer 5's deepfake classifier only runs on a
-        detected face, an evidence video with no face bypassed both layers.
-
-        Contract: ``face_count == 0`` → immediate rejection with
-        ``REJECTED_NO_FACE_DETECTED``.  There is no abstain path.
-        """
-        detail: dict[str, Any] = {
-            "face_count": 0,
-            "frames_sampled": len(frames or []),
-            "frames_with_face": 0,
-            "qualifying_crops": 0,
-            "undersized_faces": 0,
-            "low_skin_faces": 0,
-            "face_crops": [],
-        }
-
-        if not frames and not FACE_GATE_ENFORCED:
-            detail.update(
-                status="SKIPPED",
-                message="No frames sampled; face check not applicable.",
-            )
-            return True, detail
-
-        if not frames:
-            detail.update(
-                status="FAILED",
-                error_code=FACE_ABSENT_ERROR_CODE,
-                reason=(
-                    "Layer 4 Failed: no frames could be sampled from the evidence video, "
-                    "so the mandatory claimant face could not be verified"
-                ),
-            )
-            return False, detail
-
-        qualifying: list[np.ndarray] = []
-        frames_with_face = 0
-        total_boxes = 0
-        undersized = 0
-        low_skin = 0
-
-        for frame in frames:
-            try:
-                faces = self._detect_faces(frame)
-            except Exception as exc:
-                logger.debug(f"Face detection error on frame: {exc}")
-                continue
-            if not faces:
-                continue
-
-            frame_has_face = False
-            f_h, f_w = frame.shape[:2]
-            max_w, max_h = int(f_w * 0.90), int(f_h * 0.90)
-
-            for (x, y, w, h) in faces:
-                total_boxes += 1
-                aspect = w / max(h, 1)
-                if not (FACE_MIN_BOX_PX <= w <= max_w and FACE_MIN_BOX_PX <= h <= max_h):
-                    undersized += 1
-                    continue
-                if not (0.5 <= aspect <= 1.6):
-                    continue
-
-                x1, y1 = max(0, x), max(0, y)
-                x2, y2 = min(f_w, x + w), min(f_h, y + h)
-                crop = frame[y1:y2, x1:x2]
-                if crop.size == 0:
-                    continue
-
-                hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-                ycrcb = cv2.cvtColor(crop, cv2.COLOR_BGR2YCrCb)
-                mask_hsv = cv2.bitwise_or(
-                    cv2.inRange(hsv, (0, 25, 40), (18, 170, 250)),
-                    cv2.inRange(hsv, (170, 25, 40), (180, 170, 250)),
-                )
-                mask_ycrcb = cv2.inRange(ycrcb, (0, 133, 77), (255, 173, 127))
-                skin_mask = cv2.bitwise_and(mask_hsv, mask_ycrcb)
-                skin_pct = (float(np.count_nonzero(skin_mask)) / max(1, w * h)) * 100.0
-                if skin_pct < 15.0:
-                    low_skin += 1
-                    continue
-
-                qualifying.append(crop)
-                detail["face_crops"].append(
-                    {"x": int(x1), "y": int(y1), "w": int(x2 - x1), "h": int(y2 - y1),
-                     "skin_pct": round(skin_pct, 1)}
-                )
-                frame_has_face = True
-
-            if frame_has_face:
-                frames_with_face += 1
-
-        detail["face_count"] = len(qualifying)
-        detail["qualifying_crops"] = len(qualifying)
-        detail["frames_with_face"] = frames_with_face
-        detail["undersized_faces"] = undersized
-        detail["low_skin_faces"] = low_skin
-        detail["total_detections"] = total_boxes
-
-        no_face = len(qualifying) == 0 or frames_with_face < FACE_MIN_FRAMES_WITH_FACE
-        if no_face and not FACE_GATE_ENFORCED:
-            detail.update(
-                status="SKIPPED",
-                message="No claimant face found in the evidence video; face check not applicable.",
-            )
-            return True, detail
-
-        if no_face:
-            # Before calling this fraud, establish that a competent detector was
-            # actually looking.  With the ONNX weights absent the pipeline falls
-            # back to Haar cascades, which routinely miss a face in profile or
-            # poor light — rejecting a real claimant as fraudulent because a
-            # model file is missing is far worse than failing loudly, and the
-            # FORENSIC_ENGINE_ prefix routes this to a retryable 503 in main.py
-            # rather than to a rejection the claimant sees.
-            capability = self.face_detector_capability()
-            detail["detector_capability"] = capability
-            if not capability["dnn_available"]:
-                logger.error(
-                    "Layer 4 face gate found no face, but no DNN face detector is "
-                    "installed (checked %s). Reporting infrastructure failure rather "
-                    "than a fraud rejection. Install "
-                    "face_detection_yunet_2023mar.onnx to restore strict enforcement.",
-                    capability["models_dir"],
-                )
-                unavailable = (
-                    "Layer 4 could not be evaluated: no DNN face detector is installed, "
-                    "so an absent face cannot be distinguished from an undetected one. "
-                    f"Expected model weights in {capability['models_dir']}."
-                )
-                detail.update(
-                    status="FAILED",
-                    error_code="FORENSIC_ENGINE_FACE_DETECTOR_UNAVAILABLE",
-                    reason=unavailable,
-                    message=unavailable,
-                )
-                return False, detail
-
-            reason = (
-                f"Layer 4 Failed: mandatory claimant face not present in evidence video "
-                f"(qualifying faces {len(qualifying)}, keyframes containing a face "
-                f"{frames_with_face}/{len(frames)}"
-            )
-            if total_boxes:
-                reason += (
-                    f"; {total_boxes} candidate detection(s) rejected — "
-                    f"{undersized} below the {FACE_MIN_BOX_PX}px size floor, "
-                    f"{low_skin} failed the skin-tone plausibility test"
-                )
-            reason += "). A human face is compulsory evidence."
-            detail.update(
-                status="FAILED",
-                error_code=FACE_ABSENT_ERROR_CODE,
-                reason=reason,
-                message=reason,
-            )
-            return False, detail
-
-        detail.update(
-            status="PASSED",
-            message=(
-                f"Mandatory face gate satisfied: {len(qualifying)} qualifying face crop(s) "
-                f"across {frames_with_face}/{len(frames)} keyframes"
-            ),
-        )
-        return True, detail
-
-    def layer_4_deepfake_face_liveness(
-        self,
-        frames: list[np.ndarray],
-        laplacian_threshold: float = L4_LAPLACIAN_MIN,
-    ) -> tuple[bool, str]:
-        """Layer 4: Deepfake & Claimant Face Liveness Check.
-
-        - Extracts face regions using OpenCV YuNet / MTCNN / RetinaFace / ONNX DNN.
-        - Filters out non-human face false detections via bounding box aspect ratio and HSV skin tone proportion.
-        - Integrates a handcrafted frequency-domain heuristic (FAD + LFS) inspired by F3-Net. No F3-Net weights are loaded.
-        - Isolates facial skin ROI and evaluates skin texture variance via Laplacian to detect synthetic skin smoothing.
-        """
-        try:
-            if not frames and not FACE_GATE_ENFORCED:
-                return True, "Layer 4 Skipped: no frames available, face check not applicable"
-            if not frames:
-                return False, {
-                    "error_code": FACE_ABSENT_ERROR_CODE,
-                    "reason": (
-                        "Layer 4 Failed: no frames available, mandatory claimant face "
-                        "could not be verified"
-                    ),
-                }
-
-            # Step 1: Detect face ROI crops first
-            detected_face_crops: list[np.ndarray] = []
-            for frame in frames:
-                try:
-                    faces = self._detect_faces(frame)
-                    if faces:
-                        f_h, f_w = frame.shape[:2]
-                        max_w = int(f_w * 0.90)
-                        max_h = int(f_h * 0.90)
-                        for (x, y, w, h) in faces:
-                            aspect = w / max(h, 1)
-                            if not (40 <= w <= max_w and 40 <= h <= max_h and 0.5 <= aspect <= 1.6):
-                                continue
-
-                            x1, y1 = max(0, x), max(0, y)
-                            x2, y2 = min(f_w, x + w), min(f_h, y + h)
-                            face_crop = frame[y1:y2, x1:x2]
-                            if face_crop.size > 0:
-                                hsv = cv2.cvtColor(face_crop, cv2.COLOR_BGR2HSV)
-                                ycrcb = cv2.cvtColor(face_crop, cv2.COLOR_BGR2YCrCb)
-                                mask_hsv1 = cv2.inRange(hsv, (0, 25, 40), (18, 170, 250))
-                                mask_hsv2 = cv2.inRange(hsv, (170, 25, 40), (180, 170, 250))
-                                mask_hsv = cv2.bitwise_or(mask_hsv1, mask_hsv2)
-                                mask_ycrcb = cv2.inRange(ycrcb, (0, 133, 77), (255, 173, 127))
-                                skin_mask = cv2.bitwise_and(mask_hsv, mask_ycrcb)
-                                skin_pct = (np.sum(skin_mask > 0) / max(1, w * h)) * 100.0
-
-                                # Keep valid human face crop candidates (skin proportion >= 15.0%)
-                                if skin_pct >= 15.0:
-                                    detected_face_crops.append(face_crop)
-                except Exception:
-                    continue
-
-            # A human face is COMPULSORY evidence.  The previous build treated
-            # vehicle-only footage as acceptable and returned PASSED here,
-            # which is precisely how Videos 21 and 41 (vehicles, no people)
-            # cleared the layer that exists to require a claimant.
-            if not detected_face_crops and not FACE_GATE_ENFORCED:
-                return True, "Layer 4 Skipped: no claimant face in evidence video, deepfake face check not applicable"
-            if not detected_face_crops:
-                return False, {
-                    "error_code": FACE_ABSENT_ERROR_CODE,
-                    "reason": (
-                        "Layer 4 Failed: mandatory claimant face not detected in evidence "
-                        "video (face_count == 0)"
-                    ),
-                }
-
-            # Step 2: Face detected -> apply size floor, then analyse qualifying crops
-            face_laplacian_variances: list[float] = []
-            f3net_scores: list[tuple[float, float]] = []
-            undersized_count = 0
-
-            for face_crop in detected_face_crops:
-                crop_h, crop_w = face_crop.shape[:2]
-                if min(crop_h, crop_w) < MIN_FACE_CROP_PX:
-                    undersized_count += 1
-                    continue
-                # Normalize to canonical size for consistent variance measurement
-                canonical_crop = cv2.resize(face_crop, (224, 224), interpolation=cv2.INTER_LINEAR)
-                skin_var = self._evaluate_skin_texture_variance(canonical_crop)
-                fad_high_r, lfs_std = self._evaluate_f3net_frequency_anomalies(canonical_crop)
-                if skin_var < SKIN_VAR_CEILING:
-                    face_laplacian_variances.append(skin_var)
-                    f3net_scores.append((fad_high_r, lfs_std))
-
-            # A face too small to analyse is not a verified claimant.  The old
-            # code abstained here, which turned "we cannot check this" into a
-            # PASS — a second silent bypass of the mandatory face requirement.
-            # Evidence quality is the submitter's responsibility, so this is a
-            # rejection with an actionable message rather than an abstention.
-            if not face_laplacian_variances and not FACE_GATE_ENFORCED:
-                return True, "Layer 4 Skipped: detected face(s) too small to analyse, deepfake face check not applicable"
-            if not face_laplacian_variances and undersized_count > 0:
-                return False, {
-                    "error_code": FACE_ABSENT_ERROR_CODE,
-                    "reason": (
-                        f"Layer 4 Failed: {undersized_count} face(s) detected but all below "
-                        f"the {MIN_FACE_CROP_PX}px analysis floor — the claimant's face must "
-                        f"be recorded close enough to verify"
-                    ),
-                    "action_required": "Re-record the evidence with the claimant's face clearly visible.",
-                }
-
-            if not face_laplacian_variances:
-                return False, {
-                    "error_code": FACE_ABSENT_ERROR_CODE,
-                    "reason": "Layer 4 Failed: Mandatory claimant face not detected in evidence video",
-                }
-
-            detector_name = (
-                "OpenCV YuNet ONNX + F3-Net (FAD/LFS)" if hasattr(self, "_yunet_detector") and self._yunet_detector is not None
-                else ("MTCNN + F3-Net" if HAS_MTCNN
-                      else ("RetinaFace + F3-Net" if HAS_RETINAFACE
-                            else ("UltraFace ONNX DNN + F3-Net" if hasattr(self, "_onnx_face_net") and self._onnx_face_net is not None
-                                  else "OpenCV Multi-Cascade + F3-Net")))
-            )
-
-            median_variance = float(np.median(face_laplacian_variances))
-            mean_variance = float(np.mean(face_laplacian_variances))
-
-            median_fad_ratio = float(np.median([s[0] for s in f3net_scores])) if f3net_scores else 1.0
-            median_lfs_discrepancy = float(np.median([s[1] for s in f3net_scores])) if f3net_scores else 0.0
-
-            if median_variance < laplacian_threshold:
-                return False, f"Layer 4 Failed: Flagged as deepfake via spatial skin texture smoothing (median variance {median_variance:.2f} < threshold {laplacian_threshold:.1f})"
-
-            if median_fad_ratio < L4_FAD_MIN and median_variance < L4_VAR_GATE:
-                return False, f"Layer 4 Failed: Flagged as deepfake via F3-Net FAD (Frequency-Aware Decomposition spectral energy {median_fad_ratio:.6f} indicates AI frequency suppression)"
-
-            if median_lfs_discrepancy > L4_LFS_MAX and median_variance < L4_VAR_GATE:
-                return False, f"Layer 4 Failed: Flagged as deepfake via F3-Net LFS (Local Frequency Statistics block discrepancy {median_lfs_discrepancy:.6f} indicates facial frequency inconsistency)"
-
-            return (
-                True,
-                f"Layer 4 Passed: Live human face verified via deepfake model across {len(face_laplacian_variances)} face crop(s) (median skin texture variance {median_variance:.2f} >= {laplacian_threshold:.1f}, F3-Net FAD/LFS clean)",
-            )
-
-        except Exception as exc:
-            logger.error(f"Error in Layer 4 deepfake check: {exc}")
-            return False, {"error_code": "FORENSIC_ENGINE_ERROR", "reason": "Layer 4 processing failed"}
-
-    # Backward compatibility alias
-    layer_5_deepfake_face_liveness = layer_4_deepfake_face_liveness
-
     def _build_failure_response(
         self, layer_num: int, diag: str | dict[str, Any], default_code: str = "FRAUD_REJECTED"
     ) -> dict[str, Any]:
@@ -3256,7 +2556,7 @@ class AivalaFraudPipeline:
 
     @classmethod
     def _pipeline_response(cls, stages: dict[str, dict[str, Any]], approved: bool, **extra: Any) -> dict[str, Any]:
-        pipeline = {"schema_version": 2, "overallStatus": "PASSED" if approved else "FAILED", "timestamp": datetime.now(timezone.utc).isoformat(), **stages}
+        pipeline = {"schema_version": 3, "overallStatus": "PASSED" if approved else "FAILED", "timestamp": datetime.now(timezone.utc).isoformat(), **stages}
         if DEV_TESTING_MODE:
             pipeline["dev_testing_mode"] = True
             pipeline["dev_testing_mode_note"] = (
@@ -3267,7 +2567,7 @@ class AivalaFraudPipeline:
             )
         return {"passed": approved, "status": "APPROVED_AUTHENTIC" if approved else "REJECTED_FRAUD", "security_pipeline": pipeline, **extra}
 
-    def run_5_layer_audit(
+    def run_4_layer_audit(
         self,
         video_path: str,
         historical_phash_db: list[str | dict[str, Any]],
@@ -3287,12 +2587,13 @@ class AivalaFraudPipeline:
         Layer 3  Screen & monitor re-recording -> localized generative tampering
                  -> motion-compensated overlay check -> block-hash tampering
                  -> noise-residual & multi-scale ELA
-        Layer 4  MANDATORY claimant face presence gate, then the deepfake
-                 classifier on the detected faces
-        Layer 5  Vehicle registration & policyholder validation
+        Layer 4  Vehicle registration & policyholder validation (disabled)
         """
-        names = {"stage1_exif": "Metadata and container integrity", "stage2_phash": "Duplicate and motion fingerprint", "stage3_ela": "Visual tampering and screen replay", "stage4_deepfake": "Face and liveness assessment", "stage5_reverse_search": "Vehicle registration & policyholder validation"}
+        names = {"stage1_exif": "Metadata and container integrity", "stage2_phash": "Duplicate and motion fingerprint", "stage3_ela": "Visual tampering and screen replay", "stage4_registration": "Vehicle registration & policyholder validation"}
         stages = {key: self._stage(i + 1, name, "SKIPPED", "Not executed because an earlier forensic layer did not complete.") for i, (key, name) in enumerate(names.items())}
+        stages["stage4_registration"] = self._stage(
+            4, names["stage4_registration"], "SKIPPED", "Registration and policyholder validation is disabled.",
+        )
         frames = self._extract_frames_from_video(video_path, n_frames=EVIDENCE_FRAME_COUNT)
         if not frames:
             stages["stage1_exif"] = self._stage(1, names["stage1_exif"], "FAILED", "Video Frame Extraction Failed: No readable frames decoded from video")
@@ -3415,57 +2716,11 @@ class AivalaFraudPipeline:
             return self._pipeline_response(stages, False, **failure)
         stages["stage3_ela"] = self._stage(3, names["stage3_ela"], "PASSED", "Visual tampering checks completed.")
 
-        # ── LAYER 4: MANDATORY Claimant Face Presence Gate ─────────────────────
-        # Runs FIRST and independently of the deepfake classifier.  The gate is
-        # what makes a face compulsory; the classifier can only speak about a
-        # face it was given, so it can never enforce presence on its own.
-        passed_face, face_detail = self.layer_4_face_presence_gate(frames)
-        if not passed_face:
-            failure = self._build_failure_response(
-                4, face_detail, default_code=FACE_ABSENT_ERROR_CODE
-            )
-            failure["error_code"] = FACE_ABSENT_ERROR_CODE
-            stages["stage4_deepfake"] = self._stage(
-                4, names["stage4_deepfake"], "FAILED", failure["reason"],
-                {k: face_detail[k] for k in (
-                    "face_count", "frames_sampled", "frames_with_face",
-                    "undersized_faces", "low_skin_faces",
-                ) if k in face_detail},
-            )
-            return self._pipeline_response(stages, False, **failure)
-
-        # ── LAYER 5a: Deepfake classifier (only meaningful once a face exists) ─
-        passed4, diag4 = self.layer_4_deepfake_face_liveness(frames, laplacian_threshold=L4_LAPLACIAN_MIN)
-        if not passed4:
-            failure = self._build_failure_response(4, diag4, default_code="DEEPFAKE_DETECTED")
-            stages["stage4_deepfake"] = self._stage(4, names["stage4_deepfake"], "FAILED", failure["reason"], failure.get("evidence"))
-            return self._pipeline_response(stages, False, **failure)
-        stages["stage4_deepfake"] = self._stage(
-            4, names["stage4_deepfake"], "PASSED", str(diag4),
-            {"face_count": face_detail.get("face_count", 0),
-             "frames_with_face": face_detail.get("frames_with_face", 0)},
+        return self._pipeline_response(
+            stages, True, phash=computed_phash,
+            reason="Passed the three active forensic layers",
+            message="Passed the three active forensic layers",
         )
-
-        # ── LAYER 5: Vehicle Registration & Policyholder Validation ────────────
-        passed5, diag5 = self.layer_5_registration_validation_hook(
-            video_path,
-            declared_location=declared_location,
-            video_meta=meta,
-            vehicle_number=vehicle_number,
-            policyholder_name=policyholder_name,
-            alternate_names=alternate_names,
-        )
-        if not passed5:
-            failure = self._build_failure_response(5, diag5, default_code="REGISTRATION_POLICYHOLDER_MISMATCH")
-            stages["stage5_reverse_search"] = self._stage(5, names["stage5_reverse_search"], "FAILED", failure["reason"], failure.get("evidence"))
-            return self._pipeline_response(stages, False, **failure)
-        if isinstance(diag5, dict):
-            stages["stage5_reverse_search"] = self._stage(5, names["stage5_reverse_search"], diag5.get("status", "PASSED"), str(diag5.get("message", "Vehicle registration validation completed.")), diag5.get("evidence"))
-        else:
-            stages["stage5_reverse_search"] = self._stage(5, names["stage5_reverse_search"], "PASSED", str(diag5))
-
-        # All 5 layers passed!
-        return self._pipeline_response(stages, True, phash=computed_phash, reason="Passed all 5 forensic layers", message="Passed all 5 forensic layers")
 
 
 # SQLite Database Helper Functions for Fingerprint Storage
@@ -3476,14 +2731,6 @@ def _get_canonical_db_path() -> Path:
     while cur.name in ("app-code", "backend", "data") and cur.parent != cur:
         cur = cur.parent
     return cur / "backend" / "backend" / "data" / "aivala_security.sqlite3"
-
-def _get_canonical_models_dir() -> Path:
-    if os.getenv("AIVALA_MODELS_DIR"):
-        return Path(os.getenv("AIVALA_MODELS_DIR"))
-    cur = Path(__file__).resolve().parent
-    while cur.name in ("app-code", "backend", "data") and cur.parent != cur:
-        cur = cur.parent
-    return cur / "backend" / "backend" / "data" / "models"
 
 DB_PATH = _get_canonical_db_path()
 DATA_DIR = DB_PATH.parent

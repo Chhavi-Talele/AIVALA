@@ -9,7 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/app/components/ui/ta
 import { Search, Download, Eye, CheckCircle, XCircle, Flag } from "lucide-react";
 import { mockClaims } from "@/app/data/mockData";
 import { useState } from "react";
-import FiveStageSecurityCard from "@/app/components/security/FiveStageSecurityCard";
+import FourStageSecurityCard from "@/app/components/security/FourStageSecurityCard";
 
 export default function ClaimsManagement() {
   const [selectedClaim, setSelectedClaim] = useState<typeof mockClaims[0] | null>(null);
@@ -177,7 +177,7 @@ export default function ClaimsManagement() {
                 </div>
                 <div>
                   <p className="text-sm text-gray-600">Security Status</p>
-                  <p className="font-medium text-emerald-600">5-Stage Cleared</p>
+                  <p className="font-medium text-emerald-600">4-Stage Cleared</p>
                 </div>
                 <div>
                   <p className="text-sm text-gray-600">Estimated Cost</p>
@@ -193,9 +193,9 @@ export default function ClaimsManagement() {
                 <p>{selectedClaim.description}</p>
               </div>
 
-              {/* 5-Stage Security Pipeline Audit Report */}
+              {/* 4-Stage Security Pipeline Audit Report */}
               <div className="mt-4">
-                <FiveStageSecurityCard defaultExpanded={true} />
+                <FourStageSecurityCard defaultExpanded={true} />
               </div>
 
               <div className="flex gap-2 pt-2">

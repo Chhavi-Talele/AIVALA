@@ -7,8 +7,7 @@ Run with the system Python from the repository root:
 The script creates ``.venv``, installs the canonical lock, downloads the
 managed ngrok and FFmpeg binaries, downloads the Qwen base snapshot when it is
 not already cached, verifies the checked-in adapter/YOLO assets, and finishes
-with the same preflight used by the launcher. The optional face detector is
-not installed by default; the OpenCV fallback is sufficient for the prototype.
+with the same preflight used by the launcher.
 """
 from __future__ import annotations
 

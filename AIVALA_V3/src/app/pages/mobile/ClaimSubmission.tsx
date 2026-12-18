@@ -58,13 +58,12 @@ export default function ClaimSubmission() {
           <CardContent className="p-4">
             <h3 className="mb-2 flex items-center gap-2">
               <CheckCircle className="h-5 w-5 text-blue-600" />
-              AI Verification Process
+              What happens next
             </h3>
             <ul className="text-sm space-y-1 text-gray-700">
-              <li>• Damage assessment & vehicle analysis</li>
-              <li>• 4-layer fraud detection screening</li>
-              <li>• Instant repair cost estimation</li>
-              <li>• Automated settlement recommendation</li>
+              <li>• We review the damage in your recording</li>
+              <li>• You receive a repair estimate</li>
+              <li>• Eligible claims can continue to settlement options</li>
             </ul>
           </CardContent>
         </Card>

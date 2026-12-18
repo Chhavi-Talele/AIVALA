@@ -17,7 +17,7 @@
 3. **Register** - Multi-step registration with privacy consent
 4. **Dashboard** - Overview with offline sync status
 5. **New Claim Type** - Select Auto or Property insurance
-6. **Video Recording** - Record claim video with face-first guidance
+6. **Video Recording** - Record claim video with vehicle-focused guidance
 7. **Claim Details** - Fill in claim information
 8. **Claim Submission** - Review and submit
 9. **Processing** - Real-time AI processing animation
@@ -81,24 +81,15 @@
 
 ## 🔒 Privacy & Security (UPDATED)
 
-### Face Visibility Required
+### Evidence Review
 
-**Why Face Visibility is Mandatory:**
-- Authenticates user identity
-- Prevents identity fraud
-- Detects deepfakes
-- Verifies physical presence
-
-**Privacy Protections:**
-- End-to-end encryption
-- Auto-delete raw videos (24 hours)
-- Only frames retained
-- User consent required
+- Checks video metadata, duplicate evidence, visual tampering, and vehicle registration.
+- Does not detect or identify faces in submitted video.
 
 ### Data Handling
 
 **What We Collect:**
-- Face verification frames
+- Video frames used for damage and integrity analysis
 - Damage assessment photos
 - Location data (GPS)
 - Device metadata
@@ -117,12 +108,6 @@
 ---
 
 ## 🤖 AI Verification Layers
-
-### 1. Face Recognition (12% fraud score weight)
-- Matches face against registered user
-- Detects deepfakes and face swaps
-- Verifies physical presence
-- 98%+ accuracy rate
 
 ### 2. Damage Consistency (8% fraud score weight)
 - Analyzes damage pattern
@@ -288,7 +273,7 @@ Welcome → Login/Register → Dashboard
 ### Competitive Edge
 1. **Only platform with offline mode** in India
 2. **Advanced AI fraud detection** (5 layers)
-3. **Face authentication** (no face blur)
+3. **Vehicle and policyholder validation**
 4. **Blockchain settlement** option (future)
 5. **Video-based verification** (vs photos)
 
@@ -299,8 +284,8 @@ Welcome → Login/Register → Dashboard
 ### Phase 1 (Current - v2.0)
 - ✅ Auto & Property insurance
 - ✅ Offline mode
-- ✅ Face visibility requirement
-- ✅ 5-layer fraud detection
+- ✅ Vehicle and policyholder validation
+- ✅ 4-layer fraud detection
 
 ### Phase 2 (Q2 2026)
 - 🔄 Advanced offline AI processing

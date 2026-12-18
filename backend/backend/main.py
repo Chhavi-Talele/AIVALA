@@ -1,6 +1,6 @@
 """AIVALA Standalone Fraud Detection API Server.
 
-Exposes the 5-layer digital forensics fraud detection pipeline via:
+Exposes the 4-layer digital forensics fraud detection pipeline via:
 - POST /verify-claim
 - POST /verify-claim/
 - POST /api/v1/fraud-check
@@ -15,14 +15,16 @@ import subprocess
 import tempfile
 import time
 import hashlib
+import hmac
 import json
+import math
 import re
 import uuid
 from pathlib import Path
 from typing import Any, List
 
 import httpx
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -47,11 +49,41 @@ from fraud_pipeline import (
 )
 from legacy_evidence import generate_audit_receipt
 from auth import require_operator, verify_bearer
+from vaahan import lookup_vehicle, vehicle_cost_context
 
 logger = logging.getLogger("AivalaFraudAPI")
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
-app = FastAPI(title="AIVALA Standalone 5-Layer Fraud Detection Server")
+
+def _env_enabled(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+# Explicit test switch for local development. Authentication is handled by the
+# same switch in auth.py.
+TESTING_SECURITY_DISABLED = _env_enabled("AIVALA_DISABLE_SECURITY_FOR_TESTING")
+if TESTING_SECURITY_DISABLED:
+    logger.warning("TEST MODE ACTIVE: gateway authentication and all four forensic layers are disabled")
+
+app = FastAPI(title="AIVALA Standalone 4-Layer Fraud Detection Server")
+
+
+@app.middleware("http")
+async def log_http_exchange(request: Request, call_next):
+    request.state.trace_id = str(uuid.uuid4())
+    started = time.monotonic()
+    logger.info("http.input trace=%s method=%s path=%r bytes=%r",
+                request.state.trace_id, request.method, request.url.path, request.headers.get("content-length"))
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers["X-Request-ID"] = request.state.trace_id
+        return response
+    finally:
+        logger.info("http.output trace=%s status=%d elapsed_ms=%.0f",
+                    request.state.trace_id, status, (time.monotonic() - started) * 1000)
+
 
 _default_origins = "capacitor://localhost,http://localhost,https://localhost,http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173"
 _allowed_origins = [origin.strip() for origin in os.getenv("AIVALA_ALLOWED_ORIGINS", _default_origins).split(",") if origin.strip()]
@@ -102,6 +134,7 @@ def startup_event():
 
 
 def _track(request_id: str, claim_id: str, owner_id: str, state: str, outcome: dict[str, Any] | None = None) -> None:
+    logger.info("claim.stage trace=%s state=%s", request_id, state)
     """Keep a redacted local ledger and durable terminal transaction record."""
     now = time.time()
     CLAIM_HISTORY_LEDGER[request_id] = {"request_id": request_id, "claim_id": claim_id, "owner_id": owner_id, "state": state, "updated_at": now}
@@ -151,9 +184,11 @@ def _safe_inference_payload(payload: Any) -> dict[str, Any]:
     return payload
 
 
-async def _forward_to_inference(path: str, filename: str, content_type: str | None, context: dict[str, str]) -> dict[str, Any]:
+async def _forward_to_inference(path: str, filename: str, content_type: str | None, context: dict[str, Any]) -> dict[str, Any]:
     """Call the private YOLO/Qwen service and reject malformed upstream data."""
-    timeout = httpx.Timeout(connect=15.0, read=240.0, write=60.0, pool=15.0)
+    # Qwen evaluates multiple frames in batches; allow the requested 3 FPS
+    # no-YOLO fallback to finish on longer evidence videos.
+    timeout = httpx.Timeout(connect=15.0, read=1800.0, write=120.0, pool=15.0)
     url = os.getenv("AI_INFERENCE_SERVER_URL", "http://127.0.0.1:8001/analyze-video").strip()
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
@@ -235,7 +270,7 @@ def _convert_webm_to_mp4(src: str, dst: str) -> bool:
 @app.get("/")
 def read_root():
     return {
-        "status": "AIVALA 5-Layer Fraud Detection Server Operational",
+        "status": "AIVALA 4-Layer Fraud Detection Server Operational",
         "historical_records": len(historical_phash_db),
     }
 
@@ -283,11 +318,25 @@ def get_all_logs(authorization: str | None = Header(None), limit: int = 50, offs
     return {"total_records": total, "records": records, "offset": max(offset, 0), "limit": bounded_limit}
 
 
+def _require_development_code(code: str) -> None:
+    configured = os.getenv("AIVALA_DEV_FORENSICS_CODE", "").strip()
+    if len(configured) < 16 or not hmac.compare_digest(configured.encode(), code.encode()):
+        raise HTTPException(status_code=403, detail="Development access code is invalid or unavailable.")
+
+
+@app.post("/development/forensics")
+def authorize_development_forensics(code: str = Form(...), authorization: str | None = Header(None)):
+    verify_bearer(authorization)
+    _require_development_code(code)
+    return {"allowed": True}
+
+
 @app.post("/verify-claim")
 @app.post("/verify-claim/")
 @app.post("/api/v1/fraud-check")
 @app.post("/api/v1/fraud-check/")
 async def verify_claim(
+    request: Request,
     file: UploadFile = File(None),
     video: UploadFile = File(None),
     claim_id: str = Form(None),
@@ -300,19 +349,30 @@ async def verify_claim(
     latitude: str = Form(None),
     longitude: str = Form(None),
     vehicle_number: str = Form(None),
+    vehicle_model: str = Form(""),
+    vehicle_model_id: str = Form(""),
+    vehicle_model_year: str = Form(""),
+    vehicle_variant: str = Form(""),
+    vehicle_on_road_price: str = Form("0"),
+    vehicle_price_city: str = Form("Mumbai"),
+    vehicle_price_as_of: str = Form(""),
     policyholder_name: str = Form(None),
     account_name: str = Form(None),
+    development_forensics_code: str = Form(""),
     authorization: str | None = Header(None),
 ):
-    """5-Layer Digital Forensics Fraud Detection & Verification Endpoint."""
+    """4-Layer Digital Forensics Fraud Detection & Verification Endpoint."""
     upload_file = file or video
     temp_path: str | None = None
     converted_mp4_path: str | None = None
     current_claim_id = "UNKNOWN"
-    request_id = str(uuid.uuid4())
+    request_id = request.state.trace_id
     identity = verify_bearer(authorization)
     owner_id = identity["uid"]
-    # Layer 5 passes if ANY of these names matches the plate's registered owner.
+    if development_forensics_code:
+        _require_development_code(development_forensics_code)
+    test_mode = TESTING_SECURITY_DISABLED or bool(development_forensics_code)
+    # Layer 4 passes if ANY of these names matches the plate's registered owner.
     name_candidates = [
         (policyholder_name or "").strip(),
         (account_name or "").strip(),
@@ -337,8 +397,10 @@ async def verify_claim(
 
         cid_clean = re.sub(r"[^A-Za-z0-9_-]", "", str(claim_id or ""))[:80]
         current_claim_id = cid_clean if cid_clean else f"CLM-LOCAL-{int(time.time() * 1000)}"
-        prior_result = _stored_result(current_claim_id, owner_id)
-        if prior_result is not None:
+        # Do not reuse a stored production decision while testing the bypass.
+        prior_result = None if test_mode else _stored_result(current_claim_id, owner_id)
+        if prior_result is not None and (prior_result.get("ai_result") or {}).get("qwen_cost_estimate"):
+            logger.info("claim.replay trace=%s outcome=%s", request_id, prior_result.get("status"))
             return prior_result
         _track(request_id, current_claim_id, owner_id, "UPLOADING")
         filename = upload_file.filename or "evidence.mp4"
@@ -360,6 +422,14 @@ async def verify_claim(
                 },
             )
 
+        logger.info(
+            "claim.input trace=%s video_bytes=%d model=%r model_year=%r variant_supplied=%s "
+            "registration_supplied=%s damage_location=%r damage_extent=%r part_count=%r description_supplied=%s",
+            request_id, os.path.getsize(temp_path), (vehicle_model or "")[:100],
+            (vehicle_model_year or "")[:16], bool(vehicle_variant), bool(vehicle_number),
+            (damage_location or "")[:50], (damage_extent or "")[:30], (damaged_parts_count or "")[:10],
+            bool(incident_description),
+        )
         # Convert .webm to .mp4 using PyAV / imageio-ffmpeg in threadpool to prevent blocking OpenCV
         original_sha256 = hashlib.sha256(Path(temp_path).read_bytes()).hexdigest()
         audit_target_path = temp_path
@@ -378,36 +448,71 @@ async def verify_claim(
                 _track(request_id, current_claim_id, owner_id, "CONVERSION_FAILURE")
                 return JSONResponse(status_code=503, content={"status": "INFRA_FAILURE", "claim_id": current_claim_id, "request_id": request_id, "error_code": "WEBM_CONVERSION_FAILED", "reason": "The evidence video could not be converted for analysis. Your evidence can be retried."})
 
-        logger.info(f"Executing 5-layer audit on target file {audit_target_path} for claim {current_claim_id}")
+        logger.info(f"Executing 4-layer audit on target file {audit_target_path} for claim {current_claim_id}")
 
-        # Run CPU-heavy 5-layer audit in worker threadpool
-        historical_fingerprints = await run_in_threadpool(get_all_historical_fingerprints)
-        # A lost-response retry must not flag the claim's own persisted evidence.
-        historical_fingerprints = [item for item in historical_fingerprints if item.get("claim_id") != current_claim_id]
-        try:
-            audit_result = await run_in_threadpool(
-                fraud_pipeline.run_5_layer_audit,
-                audit_target_path,
-                historical_fingerprints,
-                damage_location or None,
-                vehicle_number or None,
-                policyholder_name or None,
-                alternate_names,
-            )
-        except Exception:
-            logger.exception("Forensic engine raised for claim=%s", current_claim_id)
-            _track(request_id, current_claim_id, owner_id, "FORENSIC_ENGINE_FAILURE")
-            return JSONResponse(
-                status_code=503,
-                content={
-                    "status": "INFRA_FAILURE",
-                    "claim_id": current_claim_id,
-                    "request_id": request_id,
-                    "error_code": "FORENSIC_ENGINE_FAILURE",
-                    "reason": "Verification service unavailable. Your recording can be retried.",
+        if test_mode:
+            stage_names = {
+                "stage1_exif": "Metadata and container integrity",
+                "stage2_phash": "Duplicate and motion fingerprint",
+                "stage3_ela": "Visual tampering and screen replay",
+                "stage4_registration": "Vehicle registration & policyholder validation",
+            }
+            test_pipeline = {
+                "schema_version": 3,
+                "overallStatus": "BYPASSED",
+                "timestamp": time.time(),
+                **{
+                    key: {
+                        "stage": index,
+                        "name": name,
+                        "shortName": name,
+                        "status": "SKIPPED",
+                        "details": "Fully disabled for local testing. Evidence authenticity was not checked.",
+                    }
+                    for index, (key, name) in enumerate(stage_names.items(), start=1)
                 },
-            )
-        _track(request_id, current_claim_id, owner_id, "FORENSICS_COMPLETE")
+            }
+            audit_result = {
+                "passed": True,
+                "status": "TEST_MODE",
+                "reason": "Test mode: all forensic checks were skipped.",
+                "security_pipeline": test_pipeline,
+            }
+            logger.warning("TEST MODE: all four forensic checks skipped for claim=%s", current_claim_id)
+        else:
+            # Run CPU-heavy 4-layer audit in worker threadpool
+            historical_fingerprints = await run_in_threadpool(get_all_historical_fingerprints)
+            # A lost-response retry must not flag the claim's own persisted evidence.
+            historical_fingerprints = [item for item in historical_fingerprints if item.get("claim_id") != current_claim_id]
+            try:
+                audit_result = await run_in_threadpool(
+                    fraud_pipeline.run_4_layer_audit,
+                    audit_target_path,
+                    historical_fingerprints,
+                    damage_location or None,
+                    vehicle_number or None,
+                    policyholder_name or None,
+                    alternate_names,
+                )
+            except Exception:
+                logger.exception("Forensic engine raised for claim=%s", current_claim_id)
+                _track(request_id, current_claim_id, owner_id, "FORENSIC_ENGINE_FAILURE")
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "status": "INFRA_FAILURE",
+                        "claim_id": current_claim_id,
+                        "request_id": request_id,
+                        "error_code": "FORENSIC_ENGINE_FAILURE",
+                        "reason": "Verification service unavailable. Your recording can be retried.",
+                    },
+                )
+        _track(
+            request_id,
+            current_claim_id,
+            owner_id,
+            "TEST_MODE_FORENSICS_SKIPPED" if test_mode else "FORENSICS_COMPLETE",
+        )
 
         if not audit_result.get("passed"):
             failed_layer = audit_result.get("failed_layer", 1)
@@ -431,9 +536,9 @@ async def verify_claim(
 
             # User-facing security reason
             generic_user_reason = "Verification Failed: Evidence video did not pass security verification guidelines. Please record a new video."
-            rejection_reason = "Policy failed" if failed_layer == 5 else generic_user_reason
-            if failed_layer == 5 and "security_pipeline" in audit_result and "stage5_reverse_search" in audit_result["security_pipeline"]:
-                audit_result["security_pipeline"]["stage5_reverse_search"]["details"] = "Policy failed"
+            rejection_reason = "Policy failed" if failed_layer == 4 else generic_user_reason
+            if failed_layer == 4 and "security_pipeline" in audit_result and "stage4_registration" in audit_result["security_pipeline"]:
+                audit_result["security_pipeline"]["stage4_registration"]["details"] = "Policy failed"
             _track(request_id, current_claim_id, owner_id, "REJECTED_FORENSICS")
             
             return JSONResponse(
@@ -450,6 +555,18 @@ async def verify_claim(
 
         new_phash = audit_result.get("phash", "")
 
+        try:
+            parsed_vehicle_price = float(vehicle_on_road_price or 0)
+        except (TypeError, ValueError):
+            parsed_vehicle_price = 0.0
+        if not math.isfinite(parsed_vehicle_price) or parsed_vehicle_price < 0:
+            parsed_vehicle_price = 0.0
+        try:
+            parsed_vehicle_year = int(vehicle_model_year) if vehicle_model_year else None
+            if parsed_vehicle_year is not None and not 1900 <= parsed_vehicle_year <= 2100:
+                parsed_vehicle_year = None
+        except (TypeError, ValueError):
+            parsed_vehicle_year = None
         context = {
             "claim_id": current_claim_id,
             "incident_datetime": incident_datetime or "",
@@ -458,67 +575,112 @@ async def verify_claim(
             "damage_extent": damage_extent or "localized",
             "reported_damage_type": reported_damage_type or "unspecified",
             "incident_description": incident_description or "",
+            "vehicle_model": (vehicle_model or "")[:100],
+            "vehicle_model_id": (vehicle_model_id or "")[:100],
+            "vehicle_model_year": parsed_vehicle_year,
+            "vehicle_variant": (vehicle_variant or "")[:80],
+            "vehicle_on_road_price": str(round(parsed_vehicle_price)),
+            "vehicle_price_city": (vehicle_price_city or "Mumbai")[:60],
+            "vehicle_price_as_of": (vehicle_price_as_of or "")[:20],
         }
+        lookup_started = time.monotonic()
+        logger.info("vaahan.input trace=%s registration_supplied=%s configured=%s",
+                    request_id, bool(vehicle_number), bool(os.getenv("AIVALA_VAHAAN_API_KEY", "").strip()))
+        vehicle_details = await lookup_vehicle(vehicle_number, owner_id, current_claim_id)
+        rc_vehicle = vehicle_cost_context(
+            vehicle_details, context["vehicle_model"], parsed_vehicle_year, context["vehicle_variant"],
+        )
+        if context["vehicle_model"]:
+            vehicle_details["claim_model"] = context["vehicle_model"]
+        logger.info("vaahan.output trace=%s status=%s rc_status=%r cost_fields=%s elapsed_ms=%.0f",
+                    request_id, vehicle_details["lookup_status"], vehicle_details.get("rc_status"),
+                    sorted(rc_vehicle), (time.monotonic() - lookup_started) * 1000)
+        inference_context = {**context, "trace_id": request_id}
+        if rc_vehicle:
+            inference_context["rc_vehicle"] = json.dumps(rc_vehicle, ensure_ascii=False)
         try:
-            ai_result = await _forward_to_inference(audit_target_path, analysis_filename, analysis_content_type, context)
+            ai_result = await _forward_to_inference(audit_target_path, analysis_filename, analysis_content_type, inference_context)
         except TimeoutError:
             _track(request_id, current_claim_id, owner_id, "INFERENCE_TIMEOUT")
             return JSONResponse(status_code=504, content={"status": "INFRA_FAILURE", "claim_id": current_claim_id, "request_id": request_id, "error_code": "INFERENCE_TIMEOUT", "reason": "Damage analysis timed out. Your evidence can be retried.", "security_pipeline": audit_result.get("security_pipeline", {})})
         except (ValueError, RuntimeError):
             _track(request_id, current_claim_id, owner_id, "INFERENCE_UNAVAILABLE")
             return JSONResponse(status_code=503, content={"status": "INFRA_FAILURE", "claim_id": current_claim_id, "request_id": request_id, "error_code": "INFERENCE_UNAVAILABLE", "reason": "Damage analysis is temporarily unavailable. Your evidence can be retried.", "security_pipeline": audit_result.get("security_pipeline", {})})
-        _track(request_id, current_claim_id, owner_id, "INFERENCE_COMPLETE")
-
-        # Final persistence is a required terminal step: never report approval if it fails.
-        try:
-            fp_dict = fingerprint_video(audit_target_path)
-            receipt_payload = {
-                "schema_version": 2,
-                "claim_id": current_claim_id,
-                "original_sha256": original_sha256,
-                "analysis_sha256": hashlib.sha256(Path(audit_target_path).read_bytes()).hexdigest(),
-                "damage_context": context,
-                "forensic_outcomes": audit_result.get("security_pipeline", {}),
-                "inference_sha256": hashlib.sha256(json.dumps(ai_result, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
-                "decision": "NO_DAMAGE" if not ai_result.get("detections") else "APPROVED_AUTHENTIC",
+        if test_mode:
+            # The AI service also reports a screen-replay gate; suppress that
+            # decision in the same explicit test mode as the four-stage audit.
+            ai_result["screen_recording_check"] = {
+                "flagged": False,
+                "confidence": 0.0,
+                "evidence": [],
+                "source": "disabled_test_mode",
             }
-            with _connect() as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                store_fingerprint(current_claim_id, fp_dict, connection=connection)
-                receipt = generate_audit_receipt(current_claim_id, receipt_payload, connection=connection)
-                connection.commit()
-            logger.info(f"Successfully stored fingerprint for claim {current_claim_id} in SQLite database")
-        except Exception as fp_err:
-            logger.exception("Could not save fingerprint for claim %s", current_claim_id)
-            _track(request_id, current_claim_id, owner_id, "PERSISTENCE_FAILURE")
-            return JSONResponse(status_code=503, content={"status": "INFRA_FAILURE", "claim_id": current_claim_id, "request_id": request_id, "error_code": "PERSISTENCE_FAILURE", "reason": "Verification could not be finalized. Your evidence can be retried.", "security_pipeline": audit_result.get("security_pipeline", {})})
+        _track(request_id, current_claim_id, owner_id, "INFERENCE_COMPLETE")
+        qwen_cost = ai_result.get("qwen_cost_estimate") or {}
+        logger.info("claim.inference trace=%s detections=%d qwen_total_inr=%s",
+                    request_id, len(ai_result["detections"]), qwen_cost.get("total_cost"))
+
+        # Do not persist test fingerprints or issue authentic audit receipts.
+        receipt: dict[str, Any] | None = None
+        if not test_mode:
+            try:
+                fp_dict = fingerprint_video(audit_target_path)
+                receipt_payload = {
+                    "schema_version": 2,
+                    "claim_id": current_claim_id,
+                    "original_sha256": original_sha256,
+                    "analysis_sha256": hashlib.sha256(Path(audit_target_path).read_bytes()).hexdigest(),
+                    "damage_context": context,
+                    "forensic_outcomes": audit_result.get("security_pipeline", {}),
+                    "inference_sha256": hashlib.sha256(json.dumps(ai_result, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+                    "decision": "NO_DAMAGE" if not ai_result.get("detections") else "APPROVED_AUTHENTIC",
+                }
+                with _connect() as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    store_fingerprint(current_claim_id, fp_dict, connection=connection)
+                    receipt = generate_audit_receipt(current_claim_id, receipt_payload, connection=connection)
+                    connection.commit()
+                logger.info(f"Successfully stored fingerprint for claim {current_claim_id} in SQLite database")
+            except Exception as fp_err:
+                logger.exception("Could not save fingerprint for claim %s", current_claim_id)
+                _track(request_id, current_claim_id, owner_id, "PERSISTENCE_FAILURE")
+                return JSONResponse(status_code=503, content={"status": "INFRA_FAILURE", "claim_id": current_claim_id, "request_id": request_id, "error_code": "PERSISTENCE_FAILURE", "reason": "Verification could not be finalized. Your evidence can be retried.", "security_pipeline": audit_result.get("security_pipeline", {})})
 
         outcome = "NO_DAMAGE" if not ai_result.get("detections") else "APPROVED_AUTHENTIC"
-        _track(request_id, current_claim_id, owner_id, outcome, {"status": outcome, "receipt": receipt.get("receipt", "")})
+        _track(
+            request_id,
+            current_claim_id,
+            owner_id,
+            "TEST_MODE_COMPLETE" if test_mode else outcome,
+            {"status": outcome, "test_mode": test_mode, "receipt": receipt.get("receipt", "") if receipt else ""},
+        )
         logger.info("Claim %s completed with %s", current_claim_id, outcome)
         response_payload = {
-            "status": outcome,
+            "status": "TEST_MODE" if test_mode else outcome,
             "claim_id": current_claim_id,
             "request_id": request_id,
             "phash": new_phash,
-            "message": "Forensic verification and damage analysis completed",
+            "message": "TEST MODE: forensic checks were skipped; AI damage analysis completed." if test_mode else "Forensic verification and damage analysis completed",
+            "test_mode": test_mode,
             "ai_result": ai_result,
+            "vehicle_details": vehicle_details,
             "security_pipeline": audit_result.get("security_pipeline", {}),
             "original_evidence": {"sha256": original_sha256, "filename": filename},
             "analysis_evidence": {"sha256": hashlib.sha256(Path(audit_target_path).read_bytes()).hexdigest(), "filename": analysis_filename, "content_type": analysis_content_type, "converted": bool(converted_mp4_path)},
             "cryptographic_audit": receipt,
         }
-        try:
-            with _connect() as connection:
-                connection.execute("""CREATE TABLE IF NOT EXISTS verification_results (
-                    claim_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, response_json TEXT NOT NULL, created_at REAL NOT NULL
-                )""")
-                connection.execute("INSERT INTO verification_results (claim_id, owner_id, response_json, created_at) VALUES (?, ?, ?, ?)", (current_claim_id, owner_id, json.dumps(response_payload, sort_keys=True), time.time()))
-                connection.commit()
-        except Exception:
-            logger.exception("Could not persist terminal claim result for %s", current_claim_id)
-            _track(request_id, current_claim_id, owner_id, "PERSISTENCE_FAILURE")
-            return JSONResponse(status_code=503, content={"status": "INFRA_FAILURE", "claim_id": current_claim_id, "request_id": request_id, "error_code": "PERSISTENCE_FAILURE", "reason": "Verification could not be finalized. Your evidence can be retried.", "security_pipeline": audit_result.get("security_pipeline", {})})
+        if not test_mode:
+            try:
+                with _connect() as connection:
+                    connection.execute("""CREATE TABLE IF NOT EXISTS verification_results (
+                        claim_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, response_json TEXT NOT NULL, created_at REAL NOT NULL
+                    )""")
+                    connection.execute("INSERT OR REPLACE INTO verification_results (claim_id, owner_id, response_json, created_at) VALUES (?, ?, ?, ?)", (current_claim_id, owner_id, json.dumps(response_payload, sort_keys=True), time.time()))
+                    connection.commit()
+            except Exception:
+                logger.exception("Could not persist terminal claim result for %s", current_claim_id)
+                _track(request_id, current_claim_id, owner_id, "PERSISTENCE_FAILURE")
+                return JSONResponse(status_code=503, content={"status": "INFRA_FAILURE", "claim_id": current_claim_id, "request_id": request_id, "error_code": "PERSISTENCE_FAILURE", "reason": "Verification could not be finalized. Your evidence can be retried.", "security_pipeline": audit_result.get("security_pipeline", {})})
         return response_payload
 
     except Exception:

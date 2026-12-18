@@ -41,7 +41,7 @@ def main():
         sys.exit(1)
 
     print("=" * 60)
-    print("         AIVALA 5-LAYER FRAUD DETECTION AUDIT")
+    print("         AIVALA 4-LAYER FRAUD DETECTION AUDIT")
     print("=" * 60)
     print(f"• Video File : {os.path.basename(video_path)}")
     print(f"• Full Path  : {os.path.abspath(video_path)}")
@@ -49,18 +49,18 @@ def main():
     if location:
         print(f"• Location   : {location}")
     print("-" * 60)
-    print("Running 5-layer forensic analysis...")
+    print("Running 4-layer forensic analysis...")
 
     pipeline = AivalaFraudPipeline()
     historical_db = get_all_historical_fingerprints()
-    result = pipeline.run_5_layer_audit(video_path, historical_db, declared_location=location)
+    result = pipeline.run_4_layer_audit(video_path, historical_db, declared_location=location)
 
 
     print("-" * 60)
     if result.get("passed"):
         print("• Status  : APPROVED_AUTHENTIC")
         print(f"• pHash   : {result.get('phash')}")
-        print("• Message : Forensic layers completed (a local-only Layer 5 may be reported as SKIPPED)")
+        print("• Message : Forensic layers completed (a local-only Layer 4 may be reported as SKIPPED)")
         
         # Save fingerprint to database to prevent future duplicate submissions
         try:

@@ -119,7 +119,7 @@ class SyncManager {
       { status: "processing" },
       false,
     );
-    await verifyClaimWithSecurityBackend(claim.videoBlob, claim.id, undefined, claim.videoFileName);
+    await verifyClaimWithSecurityBackend(claim.videoBlob, claim.id, undefined, claim.videoFileName, false, claim);
   }
 
   async syncNow(): Promise<{ success: number; failed: number }> {

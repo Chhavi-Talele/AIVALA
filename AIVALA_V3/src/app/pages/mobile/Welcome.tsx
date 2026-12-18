@@ -13,7 +13,7 @@ export default function Welcome() {
       </div>
       
       <h1 className="text-4xl mb-2">AIVALA</h1>
-      <p className="text-blue-100 mb-4 text-center">AI-Verified Insurance Claims</p>
+      <p className="text-blue-100 mb-4 text-center">Auto insurance claims</p>
       
       {/* Key Features */}
       <div className="mb-8 bg-white/10 backdrop-blur-sm rounded-lg p-4 max-w-sm">
@@ -28,7 +28,7 @@ export default function Welcome() {
           </div>
           <div className="flex items-center gap-2">
             <Brain className="h-4 w-4 text-green-400" />
-            <span>5-10 Min AI Processing</span>
+            <span>Repair estimate after review</span>
           </div>
         </div>
       </div>

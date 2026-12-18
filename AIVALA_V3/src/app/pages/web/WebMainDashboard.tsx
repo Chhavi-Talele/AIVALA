@@ -152,7 +152,7 @@ export default function WebMainDashboard() {
                       <th className="text-left py-3 px-4">Claim ID</th>
                       <th className="text-left py-3 px-4">Customer</th>
                       <th className="text-left py-3 px-4">Type</th>
-                      <th className="text-left py-3 px-4">5-Stage Audit</th>
+                      <th className="text-left py-3 px-4">4-Stage Audit</th>
                       <th className="text-left py-3 px-4">Amount</th>
                       <th className="text-left py-3 px-4">Status</th>
                       <th className="text-left py-3 px-4">Action</th>

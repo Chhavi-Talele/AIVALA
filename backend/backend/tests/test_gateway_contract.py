@@ -17,6 +17,7 @@ from fraud_pipeline import AivalaFraudPipeline
 from legacy_evidence import canonical_json, generate_audit_receipt
 from main import CLAIM_HISTORY_LEDGER, _safe_inference_payload, _track, readiness
 from main import app
+import main
 from auth import verify_bearer
 
 
@@ -35,6 +36,44 @@ def test_inference_payload_requires_a_detection_list() -> None:
     assert _safe_inference_payload({"detections": []}) == {"detections": []}
 
 
+def test_development_code_skips_only_the_requested_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    code = "test-only-forensics-token-12345"
+    monkeypatch.setenv("AIVALA_DEV_FORENSICS_CODE", code)
+    monkeypatch.setattr(main, "TESTING_SECURITY_DISABLED", False)
+    monkeypatch.setattr(main, "verify_bearer", lambda _: {"uid": "developer"})
+    monkeypatch.setattr(main, "_stored_result", lambda *_: None)
+    monkeypatch.setattr(main, "_track", lambda *args: None)
+    monkeypatch.setattr(main, "get_all_historical_fingerprints", lambda: [])
+    audit_calls = []
+
+    def reject_audit(*args):
+        audit_calls.append(1)
+        return {"passed": False, "failed_layer": 1}
+
+    async def infer(*args):
+        return {"detections": [{"bbox": [0, 0, 1, 1]}], "screen_recording_check": {"flagged": True}}
+
+    monkeypatch.setattr(main.fraud_pipeline, "run_4_layer_audit", reject_audit)
+    monkeypatch.setattr(main, "_forward_to_inference", infer)
+    client = TestClient(app)
+    assert client.post("/development/forensics", data={"code": code}).status_code == 200
+    files = {"file": ("fixture.mp4", b"test evidence", "video/mp4")}
+    assert client.post("/verify-claim", files=files, data={"development_forensics_code": "wrong"}).status_code == 403
+    assert audit_calls == []
+
+    result = client.post("/verify-claim", files=files, data={"development_forensics_code": code}).json()
+    assert result["status"] == "TEST_MODE"
+    assert result["test_mode"] is True
+    assert result["cryptographic_audit"] is None
+    assert result["ai_result"]["screen_recording_check"]["flagged"] is False
+    assert audit_calls == []
+    assert client.post("/verify-claim", files=files).status_code == 400
+    assert audit_calls == [1]
+
+    monkeypatch.delenv("AIVALA_DEV_FORENSICS_CODE")
+    assert client.post("/development/forensics", data={"code": code}).status_code == 403
+
+
 def test_transaction_tracking_has_a_safe_in_memory_fallback() -> None:
     request_id = f"request-{uuid.uuid4()}"
     _track(request_id, "claim-test", "owner-test", "UPLOADING")
@@ -42,10 +81,10 @@ def test_transaction_tracking_has_a_safe_in_memory_fallback() -> None:
 
 
 def test_local_reverse_search_is_truthful_skip() -> None:
-    passed, detail = AivalaFraudPipeline().layer_5_reverse_search_hook("does-not-exist.mp4")
+    passed, detail = AivalaFraudPipeline().layer_4_registration_validation_hook("does-not-exist.mp4")
     assert passed is True
     assert detail["status"] == "SKIPPED"
-    assert detail["evidence"]["external_provider_called"] is False
+    assert detail["evidence"]["vehicle_number"] is None
 
 
 def test_receipt_canonicalization_and_idempotency(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,7 +133,7 @@ def test_readiness_reports_private_model_services() -> None:
 
 def test_forensic_engine_exception_is_retryable_infrastructure_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "main.fraud_pipeline.run_5_layer_audit",
+        "main.fraud_pipeline.run_4_layer_audit",
         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("forced detector crash")),
     )
     claim_id = f"forced-exception-{uuid.uuid4()}"
@@ -121,7 +160,7 @@ def test_screen_rerecording_failure_preserves_pipeline_schema(monkeypatch: pytes
     monkeypatch.setattr("fraud_pipeline.check_static_video_feed", lambda frames, motion_threshold=1.0: (True, "OK"))
     monkeypatch.setattr(pipeline, "layer_2_perceptual_hashing", lambda p, db, sampled_frames=None: (True, "hash123"))
 
-    result = pipeline.run_5_layer_audit("dummy.mp4", [])
+    result = pipeline.run_4_layer_audit("dummy.mp4", [])
     assert result["passed"] is False
     assert "security_pipeline" in result
     assert result["security_pipeline"]["stage3_ela"]["status"] == "FAILED"

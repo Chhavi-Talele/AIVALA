@@ -51,7 +51,6 @@ REQUIRED_IMPORTS = {
     "transformers": "transformers",
     "qwen-vl-utils": "qwen_vl_utils",
     "peft": "peft",
-    "facenet-pytorch": "facenet_pytorch",
     "pyngrok": "pyngrok",
     "firebase-admin": "firebase_admin",
     "torch": "torch",
@@ -245,7 +244,7 @@ def run_preflight(*, strict: bool = True, check_ports: bool = True) -> bool:
     for package, module in REQUIRED_IMPORTS.items():
         found = importlib.util.find_spec(module) is not None
         auth_required = _truthy(os.environ.get("AIVALA_AUTH_REQUIRED")) or _truthy(os.environ.get("AIVALA_ENABLE_TUNNEL"))
-        required = package != "facenet-pytorch" and (package != "firebase-admin" or auth_required)
+        required = package != "firebase-admin" or auth_required
         checks.append(Check(f"Import {package}", found, "available" if found else "not installed", required=required))
 
     try:
@@ -312,8 +311,8 @@ def run_preflight(*, strict: bool = True, check_ports: bool = True) -> bool:
     for check in checks:
         marker = "PASS" if check.ok else ("WARN" if not check.required else "FAIL")
         print(f"[{marker}] {check.name}: {check.detail}")
-    # Optional capabilities (currently FFmpeg/FFprobe and facenet-pytorch) may
-    # be absent in the prototype. Only explicitly required checks block launch.
+    # Optional FFmpeg/FFprobe tools may be absent in the prototype. Only
+    # explicitly required checks block launch.
     failures = [check for check in checks if not check.ok and check.required]
     print("=" * 72)
     print("Preflight PASSED" if not failures else f"Preflight FAILED ({len(failures)} blocking check(s))")

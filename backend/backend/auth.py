@@ -72,6 +72,8 @@ def _initialize_firebase() -> bool:
 
 
 def _required() -> bool:
+    if _truthy(os.getenv("AIVALA_DISABLE_SECURITY_FOR_TESTING")):
+        return False
     return os.getenv("AIVALA_AUTH_REQUIRED", "false").lower() in {"1", "true", "yes"}
 
 

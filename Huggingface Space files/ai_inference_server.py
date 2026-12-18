@@ -5,15 +5,18 @@ import base64
 import io
 import json
 import logging
+import math
 import time
 import uuid
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("aivala-inference")
+analysis_trace: ContextVar[str] = ContextVar("analysis_trace", default="-")
 
 try:
     from fastapi import FastAPI, File, Form, UploadFile, Request
@@ -66,7 +69,12 @@ VLM_SEVERITY_URL = os.getenv(
     "VLM_SEVERITY_URL",
     os.getenv("COLAB_SEVERITY_URL", "http://localhost:7860/severity"),
 ).strip()
+VLM_COST_ESTIMATE_URL = os.getenv(
+    "VLM_COST_ESTIMATE_URL",
+    VLM_SEVERITY_URL.rsplit("/", 1)[0] + "/cost-estimate",
+).strip()
 print("VLM_SEVERITY_URL =", VLM_SEVERITY_URL)
+print("VLM_COST_ESTIMATE_URL =", VLM_COST_ESTIMATE_URL)
 SEVERITY_LEVELS = {
     "none",
     "minor",
@@ -77,7 +85,7 @@ SEVERITY_LEVELS = {
     "severe",
 }
 
-app = FastAPI(title="YOLO Damage Inference API")
+app = FastAPI(title="YOLO Frame Selection and Qwen Damage Analysis API")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[],
@@ -203,13 +211,13 @@ def _deduplicate_detections(candidates: list[dict[str, Any]], max_items: int = 1
 async def _request_vlm_severity(
     items: list[dict[str, Any]],
     damage_context: dict[str, Any],
-) -> list[dict[str, str]] | None:
+) -> list[dict[str, Any]] | None:
     if not VLM_SEVERITY_URL:
         logger.warning("VLM severity skipped: VLM_SEVERITY_URL is not configured.")
         return None
 
-    if not items:
-        logger.warning("VLM severity skipped: no detection frames were prepared.")
+    if len(items) < 5:
+        logger.warning("Qwen visual assessment requires at least five separated frames; received %d.", len(items))
         return None
     try:
         import httpx
@@ -218,73 +226,122 @@ async def _request_vlm_severity(
         return None
     payload = {
         "model": "Qwen3-VL-4B car-damage QLoRA",
-        "severity_schema": {
-            "none": ["No damage visible", "False detection"],
-            "minor": ["Cosmetic damage only", "Small area affected"],
-            "semi_minor": ["More than a superficial mark", "Limited repair may be needed"],
-            "moderate": ["Visible deformation", "Repair likely required"],
-            "semi_moderate": ["Substantial visible deformation", "Repair is clearly required"],
-            "semi_severe": ["Major damage with partial component failure", "Extensive repair or likely replacement needed"],
-            "severe": ["Major deformation", "Part replacement likely"],
-        },
         "damage_context": damage_context,
-        "authenticity_check": {
-            "screen_re_recording": True,
-            "instruction": (
-                "Inspect the entire frame for evidence that it was filmed from a phone, "
-                "monitor, TV, or tablet display. Report a flag, confidence, and visible evidence."
-            ),
-        },
-        "detections": items,
+        "frames": [{"frame_id": item["frame_id"], "image": item["image"]} for item in items],
     }
     try:
-        logger.info("Calling local Qwen VLM severity endpoint once for %d detections from one frame.", len(items))
+        # Qwen evaluates images in bounded batches; allow time for every batch,
+        # especially when YOLO found no candidate frames and the 3 FPS fallback is used.
+        timeout_seconds = max(300.0, math.ceil(len(items) / 5) * 180.0)
+        started = time.monotonic()
+        logger.info("qwen.vision.input trace=%s frames=%d", analysis_trace.get(), len(items))
         async with httpx.AsyncClient(
-            timeout=110.0,
+            timeout=httpx.Timeout(connect=15.0, read=timeout_seconds, write=120.0, pool=15.0),
             ) as client:
             health_url = VLM_SEVERITY_URL.replace("/severity", "/health")
             health = await client.get(health_url)
             logger.info("HEALTH STATUS: %s", health.status_code)
             response = await client.post(VLM_SEVERITY_URL, json=payload)
+            logger.info("qwen.vision.output trace=%s status=%d elapsed_ms=%.0f",
+                        analysis_trace.get(), response.status_code, (time.monotonic() - started) * 1000)
             response.raise_for_status()
             data = response.json()
     except Exception as exc:
         import traceback
 
-        logger.error("VLM REQUEST EXCEPTION TYPE: %s", type(exc).__name__)
+        logger.error("qwen.vision.error trace=%s type=%s", analysis_trace.get(), type(exc).__name__)
         logger.error("VLM REQUEST EXCEPTION REPR: %r", exc)
         logger.exception("VLM request traceback")
 
         return None
-    raw_results = data.get("results") if isinstance(data, dict) else data
-    if not isinstance(raw_results, list):
+    raw_frames = data.get("frames") if isinstance(data, dict) else None
+    if not isinstance(raw_frames, list):
         logger.warning(
-            "VLM severity returned an unexpected response shape. Response type: %s",
+            "Qwen frame assessment returned an unexpected response shape. Response type: %s",
             type(data).__name__,
         )
         return None
-    results: list[dict[str, str]] = []
-    for index, result in enumerate(raw_results):
-        if not isinstance(result, dict):
-            continue
-        note = str(result.get("note") or result.get("severity_note") or "").strip()
-        if not note:
-            raise ValueError("VLM result did not include a severity note")
-        results.append({
-            "detection_id": str(result.get("detection_id", items[index].get("detection_id", index))),
-            "severity": _normalize_severity(result.get("severity")),
-            "note": note,
-            "vlm_reasoning": result.get("vlm_reasoning") or [],
-            "screen_recording_suspected": _normalize_bool(result.get("screen_recording_suspected", False)),
-            "screen_recording_confidence": result.get("screen_recording_confidence", 0.0),
-            "screen_recording_evidence": result.get("screen_recording_evidence") or [],
-        })
-    if not results:
-        logger.warning("VLM severity returned no usable result items.")
+    results_by_id = {
+        str(result.get("frame_id")): result
+        for result in raw_frames
+        if isinstance(result, dict) and result.get("frame_id") is not None
+    }
+    results: list[dict[str, Any]] = []
+    for item in items:
+        result = results_by_id.get(item["frame_id"])
+        if result is None or not isinstance(result.get("damages", []), list):
+            logger.warning("Qwen omitted or malformed assessment for frame %s.", item["frame_id"])
+            return None
+        results.append({**result, "image": item["image"], "frame_index": item["frame_index"]})
+    if len(results) < 5:
+        logger.warning("Qwen returned fewer than five frame assessments.")
         return None
 
-    logger.info("Local Qwen VLM severity succeeded for %d full frame(s).", len(results))
+    logger.info("qwen.vision.parsed trace=%s assessments=%d", analysis_trace.get(), len(results))
     return results
+
+
+async def _request_qwen_cost_estimate(
+    detections: list[dict[str, Any]],
+    damage_context: dict[str, Any],
+    rc_vehicle: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Ask the local Qwen model to independently apply AIVALA's repair formula."""
+    import httpx
+
+    payload = {
+        "vehicle_model": str(damage_context.get("vehicle_model") or "Unknown model"),
+        "vehicle_model_id": str(damage_context.get("vehicle_model_id") or ""),
+        "vehicle_model_year": damage_context.get("vehicle_model_year"),
+        "vehicle_variant": str(damage_context.get("vehicle_variant") or ""),
+        "vehicle_on_road_price": float(damage_context.get("vehicle_on_road_price") or 0),
+        "vehicle_price_city": str(damage_context.get("vehicle_price_city") or "Mumbai"),
+        "vehicle_price_as_of": str(damage_context.get("vehicle_price_as_of") or ""),
+        "damage_context": {
+            "location": str(damage_context.get("location") or "unspecified"),
+            "parts_count": int(damage_context.get("parts_count") or 1),
+            "extent": str(damage_context.get("extent") or "localized"),
+        },
+        "detections": [
+            {
+                "label": str(item.get("label") or "unknown"),
+                "severity": str(item.get("severity") or "moderate"),
+            }
+            for item in detections
+        ],
+    }
+    if rc_vehicle:
+        payload["rc_vehicle"] = rc_vehicle
+    started = time.monotonic()
+    logger.info("qwen.cost.input trace=%s model=%r model_year=%s vehicle_price_inr=%s damages=%r rc_fields=%s",
+                analysis_trace.get(), payload["vehicle_model"], payload["vehicle_model_year"],
+                payload["vehicle_on_road_price"], payload["detections"][:20], sorted(rc_vehicle or {}))
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            response = await client.post(VLM_COST_ESTIMATE_URL, json=payload)
+            response.raise_for_status()
+            result = response.json()
+    except Exception as exc:
+        logger.error("qwen.cost.error trace=%s type=%s", analysis_trace.get(), type(exc).__name__)
+        raise RuntimeError("Local Qwen cost calculation failed") from exc
+
+    required = ("total_cost", "parts_cost", "labor_cost", "gst")
+    try:
+        values = {key: int(result[key]) for key in required}
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("Local Qwen cost response was incomplete") from exc
+    if any(value < 0 for value in values.values()):
+        raise RuntimeError("Local Qwen cost response contained a negative amount")
+    if values["total_cost"] != values["parts_cost"] + values["labor_cost"] + values["gst"]:
+        raise RuntimeError("Local Qwen cost response failed total validation")
+    logger.info("qwen.cost.output trace=%s status=%d amounts_inr=%s elapsed_ms=%.0f",
+                analysis_trace.get(), response.status_code, values, (time.monotonic() - started) * 1000)
+
+    return {
+        **values,
+        "model": str(result.get("model") or "Local Qwen"),
+        "catalog_matches": result.get("catalog_matches") if isinstance(result.get("catalog_matches"), list) else [],
+    }
 
 
 def _encode_full_frame(frame: Any) -> str | None:
@@ -305,339 +362,360 @@ def _encode_full_frame(frame: Any) -> str | None:
     return "data:image/jpeg;base64," + base64.b64encode(buffer.tobytes()).decode("utf-8")
 
 
+def _severity_score(value: str) -> float:
+    return {"none": 0.0, "minor": 1.0, "semi_minor": 2.0, "moderate": 3.0,
+            "semi_moderate": 4.0, "semi_severe": 5.0, "severe": 6.0}.get(str(value).lower(), 0.0)
+
+
+def _severity_from_score(value: float) -> str:
+    levels = ["none", "minor", "semi_minor", "moderate", "semi_moderate", "semi_severe", "severe"]
+    return levels[max(0, min(6, int(value + 0.5)))]
+
+
+def _canonical_qwen_label(value: str) -> str:
+    label = " ".join(str(value or "other exterior part").strip().lower().replace("_", " ").split())
+    if "rear" in label and "bumper" in label:
+        return "rear bumper"
+    if "front" in label and "bumper" in label:
+        return "front bumper"
+    if "bumper" in label:
+        return "bumper"
+    if "tail" in label and ("light" in label or "lamp" in label):
+        return "taillight"
+    if ("head" in label and ("light" in label or "lamp" in label)) or "headlamp" in label:
+        return "headlight"
+    if "windshield" in label or "windscreen" in label:
+        return "windshield"
+    if "window" in label or "glass" in label:
+        return "window"
+    if "mirror" in label:
+        return "mirror"
+    if "grille" in label or "grill" in label:
+        return "grille"
+    if "bonnet" in label or "hood" in label:
+        return "bonnet"
+    if "fender" in label or "quarter panel" in label:
+        return "fender"
+    if "door" in label:
+        return "door"
+    if "trunk" in label or "boot" in label or "tailgate" in label:
+        return "trunk"
+    if "wheel" in label or "tire" in label or "tyre" in label:
+        return "wheel"
+    if "scratch" in label or "paint" in label:
+        return "paint damage"
+    if "dent" in label:
+        return "dent"
+    return label[:60]
+
+
+def _select_spaced_frames(candidates: list[dict[str, Any]], max_frames: int = 8, min_frames: int = 5) -> list[dict[str, Any]]:
+    """Rank by YOLO frame score, then fill with temporally spread frames if needed."""
+    selected: list[dict[str, Any]] = []
+    ranked = sorted(candidates, key=lambda item: (item["score"], item["frame_index"]), reverse=True)
+    for candidate in ranked:
+        if candidate["score"] <= 0 or len(selected) >= max_frames:
+            continue
+        if all(abs(candidate["frame_index"] - item["frame_index"]) >= 2 for item in selected):
+            selected.append(candidate)
+    while len(selected) < min_frames:
+        selected_indices = {item["frame_index"] for item in selected}
+        remaining = [item for item in candidates if item["frame_index"] not in selected_indices and all(abs(item["frame_index"] - chosen["frame_index"]) >= 2 for chosen in selected)]
+        if not remaining:
+            break
+        if not selected:
+            chosen = remaining[len(remaining) // 2]
+        else:
+            chosen = max(remaining, key=lambda item: min(abs(item["frame_index"] - kept["frame_index"]) for kept in selected))
+        selected.append(chosen)
+    return sorted(selected, key=lambda item: item["frame_index"])
+
+
+def _aggregate_qwen_frames(frame_results: list[dict[str, Any]], width: int, height: int) -> tuple[list[dict[str, Any]], float, str]:
+    levels: dict[str, list[dict[str, Any]]] = {}
+    visible_findings: dict[str, dict[tuple[str, str], list[dict[str, Any]]]] = {}
+    per_frame_scores: list[float] = []
+    for frame in frame_results:
+        frame_damage_rows = frame.get("damages", [])
+        frame_best: dict[str, dict[str, Any]] = {}
+        for damage in frame_damage_rows if isinstance(frame_damage_rows, list) else []:
+            label = _canonical_qwen_label(damage.get("label", ""))
+            row = {**damage, "label": label, "frame_id": frame["frame_id"], "frame_index": frame["frame_index"], "image": frame["image"]}
+            damage_type = _normalized_damage_type(damage.get("damage_type", ""))
+            if damage_type:
+                location = _finding_location(damage.get("location", ""))
+                visible_findings.setdefault(label, {}).setdefault((damage_type, location), []).append(row)
+            current = frame_best.get(label)
+            if current is None or _severity_score(row["severity"]) > _severity_score(current["severity"]):
+                frame_best[label] = row
+        per_frame_scores.append(max((_severity_score(row["severity"]) for row in frame_best.values()), default=0.0))
+        for label, row in frame_best.items():
+            levels.setdefault(label, []).append(row)
+
+    average_frame_score = sum(per_frame_scores) / max(1, len(per_frame_scores))
+    aggregated: list[dict[str, Any]] = []
+    for label, observations in sorted(levels.items(), key=lambda pair: sum(_severity_score(row["severity"]) for row in pair[1]) / max(1, len(frame_results)), reverse=True):
+        # A missing finding in a frame contributes zero; the final part severity
+        # is the mean across every Qwen-evaluated frame, as requested.
+        mean_score = sum(_severity_score(row["severity"]) for row in observations) / max(1, len(frame_results))
+        best = max(observations, key=lambda row: float(row.get("confidence", 0.0)))
+        normalized_box = best.get("bbox", [0.0, 0.0, 1.0, 1.0])
+        bbox = [
+            float(normalized_box[0]) * width,
+            float(normalized_box[1]) * height,
+            float(normalized_box[2]) * width,
+            float(normalized_box[3]) * height,
+        ]
+        notes = list(dict.fromkeys(str(row.get("note", "")).strip() for row in observations if row.get("note")))
+        note = f"Average severity {_severity_from_score(mean_score)} across all {len(frame_results)} evaluated frames; visible in {len(observations)}. " + "; ".join(notes[:2])
+        aggregated.append({
+            "class_id": len(aggregated),
+            "label": label,
+            "confidence": sum(float(row.get("confidence", 0.5)) for row in observations) / len(observations),
+            "bbox": bbox,
+            "severity": _severity_from_score(mean_score),
+            "severity_average_score": round(mean_score, 2),
+            "severity_note": note[:480],
+            "severity_source": "Qwen3-VL frame average",
+            "frames_observed": len(observations),
+            "frames_evaluated": len(frame_results),
+            "evidence_frame_id": best["frame_id"],
+            "evidence_image": best["image"],
+            "damage_findings": [
+                _summarize_finding(damage_type, location, rows)
+                for (damage_type, location), rows in visible_findings.get(label, {}).items()
+            ],
+        })
+    return aggregated, average_frame_score, _severity_from_score(average_frame_score)
+
+
+def _normalized_damage_type(value: str) -> str:
+    name = " ".join(str(value or "").lower().replace("_", " ").strip(" .").split())
+    return {
+        "none": "", "unknown": "", "unspecified": "", "n/a": "",
+        "dents": "dent", "scratches": "scratch", "scuffs": "scuff",
+        "cracks": "crack", "paint chips": "paint chip", "chipped paint": "paint chip",
+    }.get(name, name)
+
+
+def _finding_location(value: str) -> str:
+    words = str(value or "").lower().replace("-", " ").replace("_", " ").split()
+    return " ".join(word for word in ("front", "rear", "left", "right") if word in words)
+
+
+def _summarize_finding(damage_type: str, location: str, observations: list[dict[str, Any]]) -> dict[str, Any]:
+    ranked = sorted(observations, key=lambda row: (_severity_score(row["severity"]), row["confidence"]), reverse=True)
+    best = ranked[0]
+    notes: dict[str, str] = {}
+    for row in ranked:
+        note = str(row.get("note") or "").strip()
+        if note:
+            notes.setdefault(note.rstrip(".").casefold(), note)
+    return {
+        "damage_type": damage_type,
+        "location": location,
+        "severity": best["severity"],
+        "observations": list(notes.values())[:3],
+        "evidence_frame_id": best["frame_id"],
+        "bbox": best.get("bbox", [0.0, 0.0, 1.0, 1.0]),
+    }
+
+
 async def _annotate_and_predict(
     video_path: Path,
     base_url: str,
     damage_context: dict[str, Any],
+    rc_vehicle: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     import time
     start_time = time.time()
-    try:
-        from ultralytics import YOLO
-        import cv2
-    except Exception as exc:  # pragma: no cover
-        raise RuntimeError(
-            "ultralytics and opencv-python are required for inference."
-        ) from exc
+    import cv2
 
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(f"Missing model file: {MODEL_PATH}")
-
-    global MODEL
-    model = MODEL or YOLO(str(MODEL_PATH))
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise RuntimeError("Could not open uploaded video.")
-
-    # Retrieve video dimensions and properties
     width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
     fps = float(capture.get(cv2.CAP_PROP_FPS))
-
-    logger.info(
-        "Video properties: width=%s height=%s fps=%s",
-        width,
-        height,
-        fps,
-    )
-
     if width <= 0 or height <= 0:
         capture.release()
         raise RuntimeError(f"Invalid video dimensions: {width}x{height}")
-
     if fps <= 0 or fps > 240:
         logger.warning("Invalid FPS reported (%s). Falling back to 30 FPS.", fps)
         fps = 30.0
 
-    # Sample frames at 5 FPS (e.g. for 30 FPS video, process 1 out of every 6 frames)
-    sample_interval = max(1, int(fps / 5.0))
-
-    # Video generation removed; returning images only.
-
-    allowed_classes = _get_allowed_damage_classes(damage_context.get("reported_damage_type"))
-    if allowed_classes:
-        logger.info("[FILTER] Active damage type filter: %s", sorted(allowed_classes))
-    else:
-        logger.info("[FILTER] No damage type filter active (all detected classes allowed)")
+    # YOLO is only a frame-quality ranker. Its classes and boxes never become
+    # damage names, damage regions, or Qwen prompt content.
+    candidates: list[dict[str, Any]] = []
+    sample_interval = max(1, int(round(fps / 5.0)))
+    try:
+        from ultralytics import YOLO
+        if not MODEL_PATH.exists():
+            raise FileNotFoundError(f"Missing model file: {MODEL_PATH}")
+        global MODEL
+        model = MODEL or YOLO(str(MODEL_PATH))
+    except Exception as exc:
+        logger.warning("YOLO frame ranking unavailable; using Qwen 3 FPS fallback: %s", exc)
+        model = None
 
     frame_index = 0
-    best_detections: list[dict[str, Any]] = []
-    best_severity_items: list[dict[str, Any]] = []
-    all_candidates: list[dict[str, Any]] = []
-    best_frame = None
-    max_conf_sum = -1.0
-    best_frame_index = 0
-
     while True:
         ok, frame = capture.read()
         if not ok:
             break
         frame_index += 1
-
-        # Only process frames that match the sample interval
-        if sample_interval > 1 and frame_index % sample_interval != 0:
+        if frame_index % sample_interval != 0:
             continue
-
-        # Run inference on a resized frame for speed
-        frame_small = frame
-        fh, fw = frame.shape[:2]
-        scale = min(1280 / max(fh, fw), 1.0)
-
-        if scale < 1.0:
-            frame_small = cv2.resize(
-                frame,
-                (int(fw * scale), int(fh * scale)),
-                interpolation=cv2.INTER_AREA,
-            )
-
-        # Run the consolidated detector once per sampled frame.
-        results = model.predict(
-            frame_small,
-            conf=DETECTION_CONFIDENCE_THRESHOLD,
-            verbose=False,
-            imgsz=768,
-            device=YOLO_DEVICE,
-        )
-        annotated = frame.copy()
-
-        scale_x = fw / frame_small.shape[1]
-        scale_y = fh / frame_small.shape[0]
-
-        conf_sum = 0.0
-        frame_detections: list[dict[str, Any]] = []
-        if results and len(results[0].boxes) > 0:
-            result = results[0]
-            names = result.names
-            for box in result.boxes:
-                cls_id = int(box.cls[0])
-                confidence = float(box.conf[0])
-                label = names.get(cls_id, str(cls_id))
-
-                # 1. Filter by minimum confidence threshold (>= 45%)
-                if confidence < 0.45:
-                    continue
-
-                # 2. Filter by user-selected damage types from Incident Details
-                normalized_label = _normalize_damage_label(label)
-                if allowed_classes is not None and normalized_label not in allowed_classes:
-                    continue
-
-                x1, y1, x2, y2 = box.xyxy[0].tolist()
-
-                xyxy = [
-                    float(x1 * scale_x),
-                    float(y1 * scale_y),
-                    float(x2 * scale_x),
-                    float(y2 * scale_y),
-                ]
-
-                x1i, y1i, x2i, y2i = map(int, xyxy)
-
-                cv2.rectangle(annotated, (x1i, y1i), (x2i, y2i), (0, 255, 0), 2)
-
-                cv2.putText(
-                    annotated,
-                    f"{label} {confidence:.2f}",
-                    (x1i, max(25, y1i - 10)),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
-                    (0, 255, 0),
-                    2,
-                    cv2.LINE_AA,
-                )
-
-                conf_sum += confidence
-
-                frame_detections.append({
-                    "class_id": cls_id,
-                    "label": label,
-                    "confidence": confidence,
-                    "bbox": xyxy,
-                    "detector": MODEL_PATH.name,
-                    "frame_index": frame_index,
-                    "frame_width": fw,
-                    "frame_height": fh,
-                })
-
-        all_candidates.extend(frame_detections)
-
-        # Keep the strongest frame for the visual preview. Detection aggregation
-        # below considers all sampled frames, rather than only this frame.
-        if frame_detections and conf_sum > max_conf_sum:
-            full_frame = _encode_full_frame(frame)
-            if full_frame:
-                max_conf_sum = conf_sum
-                best_frame = annotated.copy()
-                best_frame_index = frame_index
-
-
-        # Fallback to the first frame if no detections occurred
-        if best_frame is None:
-            best_frame = annotated.copy()
-            best_frame_index = frame_index
-
+        score = 0.0
+        if model is not None:
+            try:
+                fh, fw = frame.shape[:2]
+                scale = min(1280 / max(fh, fw), 1.0)
+                candidate_frame = frame if scale >= 1.0 else cv2.resize(frame, (int(fw * scale), int(fh * scale)), interpolation=cv2.INTER_AREA)
+                results = model.predict(candidate_frame, conf=DETECTION_CONFIDENCE_THRESHOLD, verbose=False, imgsz=768, device=YOLO_DEVICE)
+                if results and len(results[0].boxes) > 0:
+                    # A confidence sum ranks frame salience only; class names and boxes are discarded.
+                    score = sum(float(value) for value in results[0].boxes.conf.tolist())
+            except Exception:
+                logger.exception("YOLO frame scoring failed at frame %d; frame will remain available for fallback selection.", frame_index)
+        encoded = _encode_full_frame(frame)
+        if encoded:
+            candidates.append({"frame_index": frame_index, "score": score, "image": encoded})
     capture.release()
+    if not candidates:
+        raise RuntimeError("No readable video frames were found.")
 
-    if best_frame is None:
-        raise RuntimeError("No frames could be read or written.")
+    selected = _select_spaced_frames(candidates)
+    selection_mode = "yolo_ranked"
+    if not any(item["score"] > 0 for item in candidates):
+        # When YOLO sees nothing, send every frame sampled at 3 FPS to Qwen.
+        logger.info("YOLO found no candidate frames; extracting the video at 3 FPS for Qwen.")
+        fallback_capture = cv2.VideoCapture(str(video_path))
+        fallback_candidates: list[dict[str, Any]] = []
+        fallback_interval = max(1, int(round(fps / 3.0)))
+        fallback_index = 0
+        while True:
+            ok, frame = fallback_capture.read()
+            if not ok:
+                break
+            fallback_index += 1
+            if fallback_index % fallback_interval == 0:
+                encoded = _encode_full_frame(frame)
+                if encoded:
+                    fallback_candidates.append({"frame_index": fallback_index, "score": 0.0, "image": encoded})
+        fallback_capture.release()
+        selected = fallback_candidates
+        selection_mode = "qwen_fallback_3fps"
 
-    best_detections = _deduplicate_detections(all_candidates)
-    preview_frame = _encode_full_frame(best_frame)
-    if not preview_frame:
-        raise RuntimeError("Could not encode an inference frame.")
-    best_severity_items = [
-        {
-            "detection_id": f"{det['label']}-{index}",
-            "label": det["label"],
-            "confidence": det["confidence"],
-            "detector": det["detector"],
-            "bbox": [
-                det["bbox"][0] / max(1, det.get("frame_width", width)),
-                det["bbox"][1] / max(1, det.get("frame_height", height)),
-                det["bbox"][2] / max(1, det.get("frame_width", width)),
-                det["bbox"][3] / max(1, det.get("frame_height", height)),
-            ],
-            "image": preview_frame,
-        }
-        for index, det in enumerate(best_detections)
+    # Keep at least five unique, nonconsecutive source frames.
+    selected = sorted(selected, key=lambda item: item["frame_index"])
+    nonconsecutive: list[dict[str, Any]] = []
+    for item in selected:
+        if not nonconsecutive or item["frame_index"] - nonconsecutive[-1]["frame_index"] >= 2:
+            nonconsecutive.append(item)
+    selected = nonconsecutive
+    if len(selected) < 5:
+        raise RuntimeError("This video is too short to provide five separate, nonconsecutive frames for Qwen evaluation.")
+
+    frame_items: list[dict[str, Any]] = []
+    for item in selected:
+        frame_items.append({
+            "frame_id": f"frame-{item['frame_index']}",
+            "frame_index": item["frame_index"],
+            "image": item["image"],
+            "yolo_frame_score": round(float(item["score"]), 4),
+        })
+    if len(frame_items) < 5:
+        raise RuntimeError("Fewer than five distinct video frames could be prepared for Qwen evaluation.")
+
+    # Qwen receives image-only frame records, never YOLO class names or boxes.
+    frame_results = await _request_vlm_severity(frame_items, damage_context)
+    if not frame_results or len(frame_results) < 5:
+        raise RuntimeError("Qwen frame evaluation failed or returned fewer than five frames.")
+    detections, average_frame_score, average_frame_severity = _aggregate_qwen_frames(frame_results, width, height)
+
+    evidence_frames = []
+    for result in frame_results:
+        frame_damage = result.get("damages", [])
+        evidence_frames.append({
+            "frame_id": result["frame_id"],
+            "frame_index": result["frame_index"],
+            "damage_count": len(frame_damage),
+            "damage_labels": [_canonical_qwen_label(item.get("label", "")) for item in frame_damage],
+            "frame_severity": _severity_from_score(max((_severity_score(item.get("severity", "none")) for item in frame_damage), default=0.0)),
+            "selection_score": next((item["yolo_frame_score"] for item in frame_items if item["frame_id"] == result["frame_id"]), 0.0),
+        })
+
+    # Keep the highest-ranked selected frame as the overview; damage cards get
+    # their own best Qwen evidence frame below.
+    best_frame_item = max(frame_items, key=lambda item: item["yolo_frame_score"])
+    annotated_image = best_frame_item["image"].split(",", 1)[-1]
+    best_frame_index = best_frame_item["frame_index"]
+    detection_frames = []
+    for detection in detections:
+        detection_frames.append({
+            "detection_id": f"{detection['label']}-{detection['class_id']}",
+            "frame_id": detection["evidence_frame_id"],
+            "label": detection["label"],
+            "confidence": detection["confidence"],
+            "bbox": detection["bbox"],
+            "image": detection.pop("evidence_image"),
+        })
+    sent_frame_ids = {frame["frame_id"] for frame in detection_frames}
+    finding_frame_ids = {
+        finding["evidence_frame_id"]
+        for detection in detections
+        for finding in detection["damage_findings"]
+    }
+    for frame in frame_results:
+        frame_id = frame["frame_id"]
+        if frame_id in finding_frame_ids and frame_id not in sent_frame_ids:
+            detection_frames.append({
+                "detection_id": f"evidence-{frame_id}",
+                "frame_id": frame_id,
+                "label": "",
+                "confidence": 0,
+                "bbox": [],
+                "image": frame["image"],
+            })
+
+    if detections:
+        labels = ", ".join(item["label"] for item in detections)
+        summary = f"Qwen identified {len(detections)} visible damage area(s): {labels}."
+    else:
+        summary = f"Qwen found no visible damage across {len(frame_results)} evaluated frames."
+
+    screen_flags = [item for item in frame_results if item.get("screen_recording_suspected")]
+    screen_recording_check = {
+        "flagged": bool(screen_flags),
+        "confidence": max((float(item.get("screen_recording_confidence", 0.0)) for item in frame_results), default=0.0),
+        "evidence": list(dict.fromkeys(evidence for item in screen_flags for evidence in item.get("screen_recording_evidence", [])))[:4],
+        "source": "Qwen3-VL-4B car-damage QLoRA",
+    }
+    qwen_cost_estimate = await _request_qwen_cost_estimate(detections, damage_context, rc_vehicle)
+    model_reasoning = [
+        f"Qwen visually assessed {len(frame_results)} distinct frames; frame selection mode: {selection_mode}.",
+        f"Mean per-frame severity was {average_frame_severity} ({average_frame_score:.2f}/6), averaged over all evaluated frames.",
+        f"Qwen cost estimate: ₹{qwen_cost_estimate['total_cost']:,} from the Qwen-identified visible parts and averaged severities.",
     ]
 
-    # Create a mobile-friendly preview image.
-    preview = best_frame
-    ph, pw = preview.shape[:2]
-
-    max_dim = 1280
-    scale = min(max_dim / max(ph, pw), 1.0)
-
-    if scale < 1.0:
-        preview = cv2.resize(
-            preview,
-            (int(pw * scale), int(ph * scale)),
-            interpolation=cv2.INTER_AREA,
-        )
-
-    ok, buffer = cv2.imencode(
-        ".jpg",
-        preview,
-        [cv2.IMWRITE_JPEG_QUALITY, 80],
-    )
-    if not ok:
-        raise RuntimeError("Could not encode annotated frame.")
-
-    annotated_image = base64.b64encode(buffer.tobytes()).decode("utf-8")
-
-    logger.info(
-        "annotated_image length=%s bytes",
-        len(annotated_image),
-    )
-
-    detections = best_detections
-
-    severity_by_id: dict[str, dict[str, str]] = {}
-    vlm_results: list[dict[str, str]] = []
-    # Send one request containing all retained detections. This preserves
-    # per-area severity while avoiding a request-per-frame/per-box explosion.
-    if best_severity_items:
-        result = await _request_vlm_severity(best_severity_items, damage_context)
-        if not result:
-            raise RuntimeError(
-                "VLM severity analysis failed or returned no usable result; "
-                "no guessed severity was assigned."
-            )
-        vlm_results.extend(result)
-    if vlm_results:
-        severity_by_id = {item["detection_id"]: item for item in vlm_results}
-
-    qwen_vlm_lines: list[str] = []
-    screen_recording_check = {
-        "flagged": False,
-        "confidence": 0.0,
-        "evidence": [],
-        "source": "Qwen3-VL-4B car-damage QLoRA" if vlm_results else "not_assessed",
-    }
-    for index, det in enumerate(detections):
-        result = severity_by_id.get(f"{det['label']}-{index}")
-        if result:
-            det["severity"] = result["severity"]
-            det["severity_note"] = result["note"]
-            det["severity_source"] = "Qwen3-VL-4B car-damage QLoRA"
-            det["vlm_reasoning"] = result.get("vlm_reasoning", [])
-            if not qwen_vlm_lines and isinstance(result.get("vlm_reasoning"), list) and len(result["vlm_reasoning"]) == 3:
-                qwen_vlm_lines = [str(r) for r in result["vlm_reasoning"]]
-            try:
-                screen_confidence = max(0.0, min(1.0, float(result.get("screen_recording_confidence", 0.0))))
-            except (TypeError, ValueError):
-                screen_confidence = 0.0
-            screen_flagged = _normalize_bool(result.get("screen_recording_suspected", False)) and screen_confidence >= 0.60
-            if screen_flagged and (
-                not screen_recording_check["flagged"]
-                or screen_confidence > screen_recording_check["confidence"]
-            ):
-                screen_recording_check["confidence"] = screen_confidence
-                screen_recording_check["evidence"] = [
-                    str(item) for item in (result.get("screen_recording_evidence") or [])[:4]
-                ]
-            elif not screen_recording_check["flagged"] and screen_confidence > screen_recording_check["confidence"]:
-                screen_recording_check["confidence"] = screen_confidence
-                screen_recording_check["evidence"] = []
-            screen_recording_check["flagged"] = screen_recording_check["flagged"] or screen_flagged
-        else:
-            raise RuntimeError(
-                f"VLM result missing for detection {det['label']!r}; "
-                "no guessed severity was assigned."
-            )
-
-    # Build summary label & 3-line decision rationale
-    if detections:
-        summary_parts = []
-        for det in detections:
-            summary_parts.append(f"{det['label']} ({int(det['confidence']*100)}%)")
-        summary = "Detected: " + ", ".join(summary_parts)
-
-        if qwen_vlm_lines and len(qwen_vlm_lines) == 3:
-            model_reasoning = qwen_vlm_lines
-        else:
-            top_conf = max(d['confidence'] for d in detections)
-            labels_str = ", ".join(d['label'].title() for d in detections)
-            sev_counts: dict[str, int] = {}
-            for d in detections:
-                s = str(d["severity"]).lower()
-                sev_counts[s] = sev_counts.get(s, 0) + 1
-            sev_str = ", ".join(f"{count} {sev.title()}" for sev, count in sev_counts.items())
-
-            line1 = f"Qwen VLM Vision: Identified {len(detections)} damage area(s) ({labels_str}) with peak AI confidence of {int(top_conf * 100)}%."
-            line2 = f"Qwen VLM Severity: Evaluated as {sev_str} based on visual surface deformation and component structural impact."
-            line3 = f"Qwen VLM Valuation: Recommended for claim valuation under regional repair guidelines."
-            model_reasoning = [line1, line2, line3]
-    else:
-        summary = "No damages detected"
-        line1 = "Qwen VLM Vision: No physical vehicle damage or structural deformation detected in the evidence frames."
-        line2 = "Qwen VLM Severity: Rated as None (0 damage regions detected)."
-        line3 = "Qwen VLM Valuation: Claim denied due to lack of verifiable visual damage evidence."
-        model_reasoning = [line1, line2, line3]
-
-    import time
-    elapsed = time.time() - start_time if 'start_time' in locals() else 0.0
-    logger.info(
-        "[AI INFERENCE SUMMARY] Detections=%d | Frames=%d | Elapsed=%.2fs | Summary='%s'",
-        len(detections),
-        frame_index,
-        elapsed,
-        summary,
-    )
-    for i, line in enumerate(model_reasoning, 1):
-        logger.info("[REASONING LINE %d] %s", i, line)
-
+    logger.info("[AI INFERENCE SUMMARY] Qwen frames=%d | YOLO mode=%s | detections=%d | elapsed=%.2fs | %s",
+                len(frame_results), selection_mode, len(detections), time.time() - start_time, summary)
     return {
         "annotated_image": f"data:image/jpeg;base64,{annotated_image}",
-        "detection_frames": best_severity_items,
+        "detection_frames": detection_frames,
+        "evaluated_frames": evidence_frames,
+        "frames_evaluated": len(frame_results),
+        "frame_selection_mode": selection_mode,
+        "average_frame_severity": average_frame_severity,
+        "average_frame_severity_score": round(average_frame_score, 2),
         "detections": detections,
         "source_frame": best_frame_index,
-        # Detection boxes are pixel xyxy coordinates in this original frame.
         "bbox_coordinate_space": "source_pixels_xyxy",
         "source_dimensions": {"width": width, "height": height},
         "summary": summary,
         "model_reasoning": model_reasoning,
+        "qwen_cost_estimate": qwen_cost_estimate,
         "screen_recording_check": screen_recording_check,
     }
 
@@ -651,24 +729,74 @@ async def analyze_video(
     damage_extent: str = Form("localized"),
     reported_damage_type: str = Form("unspecified"),
     incident_description: str = Form(""),
+    vehicle_model: str = Form(""),
+    vehicle_model_id: str = Form(""),
+    vehicle_model_year: str = Form(""),
+    vehicle_variant: str = Form(""),
+    vehicle_on_road_price: str = Form("0"),
+    vehicle_price_city: str = Form("Mumbai"),
+    vehicle_price_as_of: str = Form(""),
+    rc_vehicle: str = Form(""),
+    trace_id: str = Form(""),
 ):
     suffix = Path(file.filename).suffix.lower() or ".mp4"
     temp_path = ROOT / f"upload_{uuid.uuid4().hex}{suffix}"
     content = await file.read()
     temp_path.write_bytes(content)
     try:
+        trace_id = str(uuid.UUID(trace_id))
+    except ValueError:
+        trace_id = str(uuid.uuid4())
+    trace_token = analysis_trace.set(trace_id)
+    started = time.monotonic()
+    logger.info("inference.input trace=%s video_bytes=%d model=%r has_rc_context=%s",
+                trace_id, len(content), vehicle_model[:100], bool(rc_vehicle))
+    try:
         base_url = str(request.base_url).rstrip('/')
+        try:
+            parsed_vehicle_price = max(0.0, float(vehicle_on_road_price or 0))
+        except (TypeError, ValueError):
+            parsed_vehicle_price = 0.0
+        if not math.isfinite(parsed_vehicle_price):
+            parsed_vehicle_price = 0.0
+        try:
+            parsed_vehicle_year = int(vehicle_model_year) if vehicle_model_year else None
+            if parsed_vehicle_year is not None and not 1900 <= parsed_vehicle_year <= 2100:
+                parsed_vehicle_year = None
+        except (TypeError, ValueError):
+            parsed_vehicle_year = None
         damage_context = {
             "location": damage_location,
             "parts_count": max(1, min(12, damaged_parts_count)),
             "extent": damage_extent,
             "reported_damage_type": reported_damage_type,
             "incident_description": incident_description,
+            "vehicle_model": vehicle_model[:100],
+            "vehicle_model_id": vehicle_model_id[:100],
+            "vehicle_model_year": parsed_vehicle_year,
+            "vehicle_variant": vehicle_variant[:80],
+            "vehicle_on_road_price": parsed_vehicle_price,
+            "vehicle_price_city": vehicle_price_city[:60] or "Mumbai",
+            "vehicle_price_as_of": vehicle_price_as_of[:20],
         }
-        result = await _annotate_and_predict(temp_path, base_url, damage_context)
+        try:
+            rc_cost_context = json.loads(rc_vehicle) if 0 < len(rc_vehicle) <= 4096 else None
+        except ValueError:
+            rc_cost_context = None
+        result = await _annotate_and_predict(
+            temp_path, base_url, damage_context,
+            rc_cost_context if isinstance(rc_cost_context, dict) else None,
+        )
         result["damage_context"] = damage_context
+        logger.info("inference.output trace=%s detections=%d elapsed_ms=%.0f",
+                    trace_id, len(result["detections"]), (time.monotonic() - started) * 1000)
         return JSONResponse(result)
+    except Exception as error:
+        logger.error("inference.error trace=%s type=%s elapsed_ms=%.0f",
+                     trace_id, type(error).__name__, (time.monotonic() - started) * 1000)
+        raise
     finally:
+        analysis_trace.reset(trace_token)
         if temp_path.exists():
             temp_path.unlink()
 

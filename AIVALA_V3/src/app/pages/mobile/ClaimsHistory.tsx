@@ -44,7 +44,7 @@ export default function ClaimsHistory() {
     no_damage: "NO DAMAGE DETECTED",
     review_required: "REVIEW REQUIRED",
     flagged: "REVIEW REQUIRED",
-    rejected: "FORENSIC REJECTION",
+    rejected: "RECORDING NEEDS ATTENTION",
     system_error: "SYSTEM ERROR",
     pending_upload: "PROCESSING",
     processing: "PROCESSING",
@@ -126,8 +126,8 @@ export default function ClaimsHistory() {
                   <p className="font-medium">₹{claim.estimatedCost.toLocaleString()}</p>
                 </div>
                 <div>
-                  <p className="text-gray-500">Security Audit</p>
-                  <p className="font-medium text-blue-600">Open for audit details</p>
+                  <p className="text-gray-500">Claim details</p>
+                  <p className="font-medium text-blue-600">Open claim</p>
                 </div>
               </div>
 
