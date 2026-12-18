@@ -5,9 +5,10 @@ Run with the system Python from the repository root:
     python setup_local_ai.py
 
 The script creates ``.venv``, installs the canonical lock, downloads the
-managed ngrok and FFmpeg binaries, downloads the Qwen base snapshot when it is
-not already cached, verifies the checked-in adapter/YOLO assets, and finishes
-with the same preflight used by the launcher.
+managed ngrok and FFmpeg binaries, and downloads the Qwen base snapshot when it
+is not already cached. The YOLO checkpoint and trained Qwen adapter are
+external assets excluded from Git; preflight reports them as missing until
+they are supplied locally.
 """
 from __future__ import annotations
 

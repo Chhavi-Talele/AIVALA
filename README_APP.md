@@ -2,7 +2,9 @@
 
 **AIVALA Mobile — React + Capacitor source for Android (APK) and iOS (IPA)**
 
-AIVALA provides customer-facing screens for vehicle evidence recording, incident details, claim progress and verification results. This repository contains **mobile frontend source only**, with professional technical documentation and screenshots captured from the supplied application demo video.
+AIVALA provides customer-facing screens for vehicle evidence recording, incident details, claim progress and verification results. This guide covers the mobile frontend and native app builds in the larger AIVALA repository, which also includes the Python gateway and AI service source. Screenshots were captured from the supplied application demo video.
+
+For backend setup, model-file requirements, and the full repository layout, see the [main README](README.md).
 
 **Build status:** The Android native project is included, and the uploaded iOS Swift/Xcode files are partial references (not a complete iOS project).
 
@@ -54,9 +56,9 @@ The result screen summarizes the displayed settlement estimate, assessment outco
 
 ### Step 8 — Inspect verification details
 
-Expand the security verification panel to review its five stages and the returned audit information.
+Expand the security verification panel to review the stages and returned audit information. This screenshot is from the supplied demo recording and may show an older UI than the current four-layer gateway.
 
-![AIVALA five-stage verification panel](docs/screenshots/security-pipeline.png)
+![AIVALA verification panel captured in the demo recording](docs/screenshots/security-pipeline.png)
 
 ### Step 9 — Check damage and cost breakdown
 
@@ -78,7 +80,7 @@ The customer can view repair coordination and cash-payment choices. **This scree
 - **Android:** Capacitor 8 and the included Android Gradle project
 - **iOS:** Capacitor 8 with Xcode; the supplied Xcode sources are references, not a complete buildable iOS project
 
-The application calls a separate verification API for live claim results. The backend and AI model weights are **not included in this mobile-source repository**. The insurer pages show demo data and are not a production claims management system.
+The application calls the AIVALA verification API; its gateway source is in this repository. Large AI model weights are **not included in Git** and must be supplied separately for live inference. The insurer pages show demo data and are not a production claims management system.
 
 
 ## Run the frontend in Cursor or a terminal

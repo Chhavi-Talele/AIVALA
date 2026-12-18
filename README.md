@@ -1,139 +1,176 @@
 # AIVALA — Automobile Insurance Verification with AI
 
-AIVALA verifies motor-insurance damage claims. A claimant records a short live
-video of the vehicle in the mobile app. A backend runs the video through a
-**4-layer forensic fraud check**, and only if it passes does an AI model detect
-the damage and estimate its severity and repair cost.
+AIVALA is a prototype for recording vehicle damage evidence, checking claims,
+and estimating damage severity and repair cost. This repository contains a
+React + Capacitor app, a FastAPI verification gateway, and AI inference
+services.
 
-> The mobile-app-only documentation (screenshots, APK/IPA build) lives in
-> [`README_APP.md`](README_APP.md) and [`docs/`](docs/).
+> **Before you start:** the app preview and the forensic gateway can run from a
+> fresh clone. The complete AI stack cannot: Git intentionally excludes model
+> weights and some model tokenizer files. The YOLO checkpoint and trained Qwen
+> adapter must be supplied separately. See [Model files](#model-files-required-for-live-ai).
 
-## How it works
+## Choose what you want to run
 
-```
-Mobile app (React + Capacitor)
-        │  video + claim details + plate + names
-        ▼
-Evidence gateway  (FastAPI, backend/backend/main.py, port 8010)
-        │  4-layer forensic waterfall (fraud_pipeline.py)
-        │  ── first failing layer rejects the claim ──
-        ▼
-YOLO damage detection (port 8001)  →  Qwen3-VL severity (port 7860)
-        ▼
-Result + cryptographic audit receipt back to the app
-```
-
-### System components
-
-| Component | Location | What it does | Tech / port |
+| Goal | Requirements | Start here | What to expect |
 |---|---|---|---|
-| Mobile app | `AIVALA_V3/src` | Login, live video recording, incident and vehicle form (including Policyholder Name and Vehicle Registration), claim progress, results, settlement preference | React, TypeScript, Vite, Capacitor |
-| Android project | `AIVALA_V3/android` | Native wrapper that builds the APK | Capacitor 8, Gradle |
-| Authentication | `AIVALA_V3/src/app/utils/firebase.ts`, `backend/backend/auth.py` | Signs users in and verifies their token on the gateway | Firebase Authentication |
-| Offline queue | `AIVALA_V3/src/app/utils` | Saves claims and uploads them when the network returns | localStorage, IndexedDB |
-| Evidence gateway | `backend/backend/main.py` | Receives the video and claim details, runs the forensic layers, calls the AI servers, stores results and receipts | FastAPI, port 8010 |
-| Forensic pipeline | `backend/backend/fraud_pipeline.py` | The four-layer check described below | OpenCV, NumPy, SciPy |
-| Registration data | `backend/backend/data/synthetic_registration_dataset.py` | Plate → registered owner records used by Layer 4 | Python |
-| Claim database | `backend/backend/data` | Video fingerprints for Layer 2, transaction records and audit receipts | SQLite |
-| Damage detection | `Huggingface Space files/ai_inference_server.py` | Finds and annotates damage in the video | YOLO, port 8001 |
-| Severity analysis | `Huggingface Space files/severity_api.py` | Describes severity of the detected damage | Qwen3-VL with LoRA adapter, port 7860 |
-| Cost and fraud scoring | `AIVALA_V3/src/app/utils` | Estimates repair cost and computes the fraud score shown in the app | TypeScript |
-| Local launcher | `setup_local_ai.py`, `start_local_ai.py`, `aivala_preflight.py` | Installs dependencies, checks the setup, starts all servers and an optional tunnel | Python, ngrok |
-| Hosting image | `Huggingface Space files/Dockerfile` | Packages the AI servers for Hugging Face Spaces | Docker |
-| Insurer dashboard | `AIVALA_V3/src/app/pages/web` | Demo screens for claims, analytics and settings | React |
+| Preview the app | Node.js 22+ and npm | [Frontend](#frontend) | The screens load with demo/local UI state. Live sign-in and claim analysis need configured services. |
+| Run the gateway and forensic checks | Python 3.10+ | [Backend and forensic checks](#backend-and-forensic-checks) | The API starts without AI weights. A claim that reaches inference returns `503 INFERENCE_UNAVAILABLE` until both AI services are available. |
+| Run live local AI analysis | Supported GPU/PyTorch setup, model files, and several GB of model downloads | [Full local AI stack](#full-local-ai-stack) | Requires the YOLO checkpoint, trained Qwen adapter, tokenizer, and Qwen base model. These are not all in Git. |
+| Build a native app | Android Studio/JDK or macOS/Xcode | [App build guides](#app-build-guides) | Android sources are included. The iOS files are partial references; generate the Capacitor iOS project on a Mac. |
 
-### The four layers
+## How a claim flows
 
-| Layer | Checks | Rejects when |
+```text
+React + Capacitor app
+        │ video and claim details
+        ▼
+FastAPI gateway :8010
+        │ four forensic layers
+        ▼
+YOLO damage service :8001 → Qwen severity service :7860
+        │
+        └── result and audit receipt → app
+```
+
+The gateway runs four checks in order. It stops at the first failed check.
+
+| Layer | Checks | Example rejection |
 |---|---|---|
-| 1 — Metadata | Container/EXIF integrity | Editing-app or video-site tags, post-production signals |
-| 2 — Duplicates | Perceptual hashes against earlier approved claims | Same clip, time-reversed clip, or same car from another angle |
-| 3 — Tampering | Screen re-recording, generative edits, ELA heuristics | Video of a screen, or locally edited footage |
-| 4 — Registration | Plate → registered owner lookup; the typed Policyholder Name or the account name may match | Plate unknown, or none of the names matches the owner |
+| 1 — Metadata | Container and metadata signals | Editing or post-production signals |
+| 2 — Duplicates | Perceptual fingerprints against earlier claims | A repeated or reversed clip |
+| 3 — Tampering | Screen re-recording and image/video heuristics | A screen recording or suspicious edit |
+| 4 — Registration | Plate and claimant-name lookup | Unknown plate or no matching owner name |
 
-### Models
+These are prototype checks, not a validated production fraud decision system.
+The included registration records are synthetic, and image/video checks need
+validation against representative real-world data. Do not use this prototype
+to approve or reject real insurance claims.
 
-| Model | Used for | Location | Details |
-|---|---|---|---|
-| YOLO26 damage detector | Finds and labels vehicle damage in the video (runs after the four layers pass) | `final_best.pt`, served by `Huggingface Space files/ai_inference_server.py` | Ultralytics YOLO, 768 px inference, results filtered by the damage type the claimant reports |
-| Qwen3-VL-4B-Instruct + car-damage LoRA | Describes the severity of the detected damage | `models/qwen3-vl-4b-car-damage-lora`, served by `severity_api.py` | Base model `Qwen/Qwen3-VL-4B-Instruct`; LoRA rank 8, alpha 16 on the q/k/v/o projections; trained 3 epochs on 503 examples, 40 for validation; 4-bit loading supported |
+## Model files required for live AI
 
-## Repository layout
+Large weights, private data, and local runtime files are excluded by
+`.gitignore`. A fresh clone therefore does **not** contain everything needed by
+the live inference services.
 
-```
-AIVALA_V3/               React + Capacitor mobile app (Android project included)
-backend/backend/         Evidence gateway, 4-layer pipeline, auth, tests
-Huggingface Space files/ Dockerised YOLO + Qwen servers for Hugging Face Spaces
-models/                  Qwen3-VL car-damage LoRA adapter and metadata
-docs/                    App, APK, iOS and troubleshooting guides
-SETUP.md                 Backend setup details and known issues
-REMEDIATION_REPORT.md    History of past pipeline fixes
-```
+| Asset | Fresh clone | Where the local launcher expects it |
+|---|---|---|
+| YOLO damage checkpoint | Not included | `final_best.pt` in the repository root |
+| Trained Qwen LoRA adapter weights and tokenizer | Not included; adapter metadata is present | `models/qwen3-vl-4b-car-damage-lora/` with `adapter_config.json`, `adapter_model.safetensors`, and `tokenizer.json` |
+| Qwen base model | Base weights are not included; small model metadata may be present | `models/qwen3-vl-4b-instruct/` or a path set with `QWEN_BASE_MODEL_PATH` |
 
-## Quick start (backend + forensics, Windows)
+Request the YOLO checkpoint and trained adapter/tokenizer from the project
+owner; this repository does not provide their download URL. Place them at the
+paths above. The setup script can download the `Qwen/Qwen3-VL-4B-Instruct`
+base snapshot, but it
+does **not** download the project’s YOLO checkpoint or trained adapter. Run
+`python aivala_preflight.py` to see which local prerequisites are missing.
+Keep model files out of Git; the model weight patterns are intentionally
+ignored.
 
-Requires Python 3.10+.
+## Backend and forensic checks
+
+From the repository root in Windows PowerShell:
 
 ```powershell
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements-forensics.txt
+py -3.10 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements-forensics.txt
 python verify_install.py
-python -m pytest backend/backend/tests/ -v
 ```
 
-Start the gateway:
+Start the gateway in the same terminal:
 
 ```powershell
 cd backend\backend
-uvicorn main:app --host 127.0.0.1 --port 8010
+python -m uvicorn main:app --host 127.0.0.1 --port 8010
 ```
 
-Without the AI servers, a claim that passes all four layers returns
-`503 INFERENCE_UNAVAILABLE` at the damage-analysis step.
+The local health endpoint is `http://127.0.0.1:8010/health`; interactive API
+docs are at `http://127.0.0.1:8010/docs`. The forensic pipeline can run without
+the AI services, but a claim that passes its checks cannot complete analysis
+until the YOLO and Qwen services are running.
 
-### Full local stack (GPU)
+More detail, including limitations and optional authentication setup, is in
+[`SETUP.md`](SETUP.md).
 
-`python setup_local_ai.py` creates `.venv`, installs the pinned dependencies and
-downloads the Qwen base model; `python start_local_ai.py` (or
-`start_local_ai.bat`) then launches the Qwen server (7860), the YOLO server
-(8001) and the gateway (8010), with an optional ngrok tunnel. Copy
-`.env.local.example` to `.env.local` first. `python aivala_preflight.py` lists
-anything still missing.
+## Full local AI stack
 
-On Windows, the launcher opens a Command Prompt with live output from all three
-servers and saves each run to `.tools/logs/server-*.log`. Use Ctrl+C in that
-window to stop the stack.
+First obtain the YOLO checkpoint and Qwen adapter/tokenizer listed above. Then
+from the repository root:
 
-### Frontend
+```powershell
+Copy-Item .env.local.example .env.local
+# Edit .env.local for your local model paths and optional services.
+python setup_local_ai.py
+python aivala_preflight.py
+python start_local_ai.py
+```
+
+`setup_local_ai.py` installs the pinned Python dependencies, prepares FFmpeg
+and ngrok, and downloads the Qwen base model when it is missing. The download
+is large. The launcher starts the Qwen service on port **7860**, YOLO on
+**8001**, and the gateway on **8010**. It prints service output in the terminal
+and writes logs under `.tools/logs/`; use Ctrl+C to stop the stack.
+
+The ngrok tunnel is optional. To use a phone outside the computer, configure a
+reachable HTTPS gateway URL. A phone’s `localhost` points to the phone itself.
+Before exposing any gateway beyond your own machine, require Firebase
+authentication, configure allowed origins and server credentials, and keep
+`DEV_TESTING_MODE=false`. Never put service-account credentials in the app’s
+Vite environment.
+
+## Frontend
 
 ```powershell
 cd AIVALA_V3
-npm install        # use npm ci if the lockfile matches your platform
+npm ci
 npm run typecheck
 npm run dev
 ```
 
-Copy `AIVALA_V3/.env.example` to `AIVALA_V3/.env` and set `VITE_GATEWAY_URL` to
-the gateway address. The gateway listens on port **8010** by default, and on a
-physical phone it must be a reachable **HTTPS** URL (for example the ngrok
-address) — `localhost` on a phone is the phone itself. Building the Android APK
-is covered in [`docs/ANDROID_APK_GUIDE.md`](docs/ANDROID_APK_GUIDE.md).
+Open the address printed by Vite, usually `http://localhost:5173`. To connect
+to a gateway, copy `.env.example` to `.env` inside `AIVALA_V3` and set
+`VITE_GATEWAY_URL`. Restart Vite after changing it. Authenticated claims also
+need an authorized Firebase project/account and a gateway configured to accept
+its tokens. If PowerShell blocks `npm.ps1`, use `npm.cmd ci` and
+`npm.cmd run dev`.
 
-## Configuration
+## What is included
 
-| Variable | Purpose |
-|---|---|
-| `AIVALA_AUTH_REQUIRED` | `1` to require a Firebase login token (default off — set it in production) |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | Server-side Firebase credentials, for production |
-| `AIVALA_ALLOWED_ORIGINS` | CORS origins allowed to call the gateway |
-| `AIVALA_AUDIT_SECRET` | Signing secret for audit receipts |
-| `AIVALA_DEV_POLICYHOLDER` | Account name to use for Layer 4 when auth is off (testing) |
-| `AI_INFERENCE_SERVER_URL` / `VLM_SEVERITY_URL` | Where the YOLO and Qwen servers are |
-| `AIVALA_VAHAAN_API_KEY` | Optional API Sathi vehicle RC lookup for repair estimates. Set it in the gateway environment or the local launcher's ignored `.env.local`. |
-| `DEV_TESTING_MODE` | Leave `false`; `true` disables three Layer 3 checks |
+| Part | Location | Notes |
+|---|---|---|
+| Customer app | `AIVALA_V3/src` | React, TypeScript, Vite, Capacitor |
+| Android project | `AIVALA_V3/android` | Native source is included; generated APKs are not |
+| iOS references | `ios-source-reference/` | Partial sources only; see the iOS guide before creating a project |
+| Evidence gateway | `backend/backend/main.py` | FastAPI endpoints, local SQLite audit data, Firebase token verification |
+| Forensic pipeline | `backend/backend/fraud_pipeline.py` | Four prototype checks described above |
+| YOLO service | `Huggingface Space files/ai_inference_server.py` | Source included; checkpoint is not |
+| Qwen service | `Huggingface Space files/severity_api.py` | Source included; base and trained adapter weights are not |
+| Setup helpers | `setup_local_ai.py`, `start_local_ai.py`, `aivala_preflight.py` | Install, preflight, and start local services |
+| Parts research | `parts_catalog.py`, `docs/parts-catalog.md` | Reference data and estimates, not live quotes |
 
-## Privacy
+## Limitations and safe use
 
-Never commit private insurance evidence, tokens, test accounts, signing files or
-`.env` files.
+- The insurer dashboards use demo data. They do not perform real claim approval,
+  garage booking, or payment.
+- Registration data is synthetic. Cost estimates are research references, not
+  quotes; confirm current parts, fitment, tax, and labor with a supplier.
+- Fraud checks are experimental heuristics. Keep `DEV_TESTING_MODE=false`; that
+  mode disables tampering checks and is only for controlled development.
+- Authentication is off by default for local development. Do not expose the
+  gateway publicly with authentication disabled.
+- Do not commit `.env` files, private videos, databases, access tokens, or
+  signing files. Local data and generated model/runtime artifacts are ignored.
+
+## App build guides
+
+- [Mobile app walkthrough and screenshots](README_APP.md)
+- [Local setup and known limitations](SETUP.md)
+- [Frontend setup](docs/LOCAL_SETUP.md)
+- [Android APK guide](docs/ANDROID_APK_GUIDE.md)
+- [iOS and IPA guide](docs/IOS_IPA_GUIDE.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Parts catalog notes](docs/parts-catalog.md)

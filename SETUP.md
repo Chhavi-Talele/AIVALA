@@ -1,78 +1,125 @@
-# Setup — and an honest statement of what runs
+# Setup and runtime expectations
 
-Read this before running anything. It tells you exactly which parts of AIVALA
-work from this archive and which do not, so you don't spend an hour debugging
-something that was never going to start.
+This guide describes what a fresh Git checkout can run and what must be
+provided separately. Start at the [main README](README.md) for the project
+overview.
 
-## What runs from this checkout
+## What works from a fresh clone
 
-| Tier | Component | Status |
+| Tier | Component | Fresh-clone status |
 |---|---|---|
-| 1 | Four-layer forensic pipeline and regression suite | Runs with the listed Python dependencies. |
-| 2 | Evidence gateway (FastAPI, `:8010`) | Starts and serves the forensic pipeline. |
-| 3 | YOLO damage inference (`:8001`) and Qwen severity (`:7860`) | Requires the YOLO checkpoint, Qwen LoRA adapter, base model snapshot, and local environment settings. |
+| 1 | Forensic checks | Runs after installing `requirements-forensics.txt`. The registration fixture data is synthetic. |
+| 2 | Evidence gateway (`:8010`) | Starts without AI model files. Claims that reach inference return `503 INFERENCE_UNAVAILABLE` until the AI services are available. |
+| 3 | YOLO inference (`:8001`) and Qwen severity (`:7860`) | Needs model files that are intentionally not stored in Git. A fresh clone is not a complete live-AI setup. |
 
-The YOLO checkpoint and Qwen adapter live in this checkout. The multi-GB Qwen
-base model is loaded from the Hugging Face cache or a configured local path.
-Run `python aivala_preflight.py` to see which local dependencies or settings
-are still missing before launching the full stack.
+## Model files missing from Git
 
-## Install
+The ignore rules exclude model weights and tokenizer files. Request the YOLO
+checkpoint and trained adapter/tokenizer from the project owner; this
+repository does not provide their download URL. Place them in the local
+checkout:
 
-Python **3.10 or newer** is required — the code uses `X | Y` type syntax.
+- YOLO checkpoint: `final_best.pt` at the repository root.
+- Trained Qwen adapter: `models/qwen3-vl-4b-car-damage-lora/adapter_model.safetensors`.
+- Adapter tokenizer: `models/qwen3-vl-4b-car-damage-lora/tokenizer.json`.
+- Adapter metadata: `models/qwen3-vl-4b-car-damage-lora/adapter_config.json` is tracked, but confirm it matches the supplied adapter.
+- Qwen base model: `Qwen/Qwen3-VL-4B-Instruct`, downloaded by `setup_local_ai.py` or supplied through `QWEN_BASE_MODEL_PATH`.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
+`setup_local_ai.py` installs dependencies and can download the Qwen base model,
+but it does not obtain the YOLO checkpoint or trained adapter. Run
+`python aivala_preflight.py` to see exactly which model files and settings are
+missing. Do not expect `python start_local_ai.py` to pass preflight until all
+required files are present.
 
-pip install -r requirements-forensics.txt   # Tier 1 + Tier 2
+## Install the backend and forensic dependencies
+
+Python **3.10 or newer** is required. In Windows PowerShell, from the
+repository root:
+
+```powershell
+py -3.10 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements-forensics.txt
 python verify_install.py
 ```
 
-`verify_install.py` checks each tier separately and prints exactly what is
-missing and what command fixes it. It exits 0 when Tiers 1 and 2 are ready and
-does not fail on Tier 3 gaps.
+On macOS/Linux, use:
 
-## Run the tests
+```shell
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements-forensics.txt
+python verify_install.py
+```
 
-```bash
+`verify_install.py` reports missing dependencies by tier; it exits
+successfully when the gateway and forensic tiers are ready, even if the
+optional model tier is incomplete.
+
+The regression suite can be run with:
+
+```shell
 python -m pytest backend/backend/tests/ -v
 ```
 
-The suite reports its current pass, skip, and failure counts when it finishes.
-Most runtime comes from FFT and optical-flow work on synthetic video.
+## Start the gateway without AI
 
-## Start the gateway
+In the activated environment:
 
-```bash
-cd backend/backend
-uvicorn main:app --host 127.0.0.1 --port 8010
+```powershell
+cd backend\backend
+python -m uvicorn main:app --host 127.0.0.1 --port 8010
 ```
 
-Useful environment variables:
+Check `http://127.0.0.1:8010/health`; API documentation is at
+`http://127.0.0.1:8010/docs`. Without the YOLO and Qwen services, a claim that
+passes the forensic layers cannot complete model analysis.
 
-| Variable | Default | Notes |
-|---|---|---|
-| `AIVALA_AUTH_REQUIRED` | off | Set `1` in production. Requires `firebase-admin`. |
-| `AIVALA_SECURITY_DB` | `backend/backend/data/aivala_security.sqlite3` | Fingerprint database; created on first use. |
-| `AI_INFERENCE_SERVER_URL` | `http://127.0.0.1:8001/analyze-video` | Tier 3 service. |
-| `DEV_TESTING_MODE` | `false` | **Leave off.** Setting it disables three Layer 3 tamper checks. |
+## Authentication and local settings
 
-## Known issues I did not fix
+The gateway defaults to local development without required authentication.
+For a minimal backend environment, install the optional verifier with
+`python -m pip install firebase-admin==6.9.0`. Then set
+`AIVALA_AUTH_REQUIRED=1` and provide `FIREBASE_SERVICE_ACCOUNT_JSON` as a JSON
+string in the server environment. Never put service-account JSON or other
+server secrets in the frontend's `AIVALA_V3/.env`.
 
-These are pre-existing and out of the scope I was given, but you should know:
+For local launch settings, copy `.env.local.example` to `.env.local`. This file
+is ignored by Git. `AIVALA_ALLOWED_ORIGINS` should list only the intended app
+origins. If you enable the optional ngrok tunnel for phone access, use an
+HTTPS URL and explicitly require authentication before exposing the gateway.
+Keep `DEV_TESTING_MODE=false`; enabling it turns off three tampering checks.
 
-1. **`_is_whatsapp_media` trusts attacker-controlled bytes.** It returns `True`
-   if `whatsapp`, `wa_`, `vid-wa`, `img-wa` or `airdrop` appears anywhere in the
-   first 200 KB of the uploaded file, and that relaxes Layer 1's editor-signal
-   check and Layer 3's ELA threshold. Anyone can insert those bytes. The new
-   generative-tampering checks are deliberately outside this gate; the older
-   branches are not.
-2. **`DEV_TESTING_MODE` classifies all media as WhatsApp**, disabling three
-   Layer 3 checks globally, and is read from the environment. It should fail
-   closed outside a developer workstation.
-3. **Thresholds are calibrated against synthetic fixtures**, not your real
-   corpus. Measurements are documented inline at each constant. Run the real
-   Videos 1–43 and record per-layer scores before trusting any of them.
-5. **TruFor / Noiseprint++ are handcrafted heuristics**, not the
-   published models; no weights for them are loaded anywhere.
+## Prototype limitations
+
+These limitations affect the confidence and safe use of the results:
+
+1. **The registration records are synthetic.** Layer 4 does not check a live
+   insurer or government registration database.
+2. **A WhatsApp marker can be spoofed.** `_is_whatsapp_media` treats certain
+   strings in the first 200 KB as trusted-media signals. This can relax some
+   metadata and ELA checks; attacker-controlled video bytes can contain those
+   strings.
+3. **`DEV_TESTING_MODE` weakens tampering checks.** It classifies media as
+   trusted for development and disables three Layer 3 checks. Do not use it on
+   a publicly reachable service.
+4. **Thresholds are not calibrated on a representative real-claim corpus.**
+   Synthetic fixtures help regression testing but do not establish real-world
+   false-positive or false-negative rates.
+5. **Some named forensic methods are approximations.** TruFor/Noiseprint++
+   paths use handcrafted heuristics; pretrained TruFor or Noiseprint++ model
+   weights are not loaded.
+
+Treat results as research/demo output. Do not use this prototype to make
+production claim, fraud, or payment decisions without independent security,
+privacy, model, and operational validation.
+
+## Related guides
+
+- [Frontend setup](docs/LOCAL_SETUP.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+- [Architecture and data flow](docs/ARCHITECTURE.md)
+- [Android APK guide](docs/ANDROID_APK_GUIDE.md)
+- [iOS/IPA guide](docs/IOS_IPA_GUIDE.md)
